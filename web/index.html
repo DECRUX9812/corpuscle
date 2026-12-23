@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Corpuscle — a living drop of blood, written in Blood</title>
+<meta name="description" content="A living drop of blood in your browser. Poke a capillary wall, platelets pile up, a clot forms, flow chokes. A simplified, scientifically inspired toy written in Blood.">
+<meta name="theme-color" content="#100515">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23170a1d'/%3E%3Cpath d='M32 10C32 10 15 30 15 41a17 17 0 0 0 34 0C49 30 32 10 32 10Z' fill='%23d9324a'/%3E%3Cpath d='M32 10C32 10 15 30 15 41a17 17 0 0 0 8 14C25 44 25 28 32 10Z' fill='%23ff8277' opacity='.55'/%3E%3Ccircle cx='38' cy='44' r='7' fill='%237a1024' opacity='.45'/%3E%3C/svg%3E">
+<style>__CSS__</style>
+</head>
+<body>
+<div id="scene" aria-hidden="true">
+  <canvas id="gl" aria-label="A living capillary: red blood cells tumble through deep aubergine plasma, with gold platelets and pale white blood cells."></canvas>
+</div>
+
+<header id="top-left">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <radialGradient id="dropg" cx="38%" cy="30%" r="75%">
+          <stop offset="0" stop-color="#ff9a78"/><stop offset=".42" stop-color="#e03248"/><stop offset="1" stop-color="#7c1028"/>
+        </radialGradient>
+      </defs>
+      <path d="M24 3.5C24 3.5 8.5 22.5 8.5 32.5a15.5 15.5 0 0 0 31 0C39.5 22.5 24 3.5 24 3.5Z" fill="url(#dropg)"/>
+      <ellipse cx="20" cy="28" rx="4.6" ry="7.4" fill="#ffd0bd" opacity=".38" transform="rotate(22 20 28)"/>
+      <circle cx="28.5" cy="34" r="5.2" fill="#6f0b22" opacity=".38"/>
+    </svg>
+    <div class="brand-text">
+      <h1>CORPUSCLE</h1>
+      <p class="tag">A LIVING DROP OF BLOOD</p>
+    </div>
+    <button id="info-btn" class="round" type="button" aria-label="What am I looking at?" title="What am I looking at? (?)">?</button>
+  </div>
+  <div class="counts" aria-label="Cell counts">
+    <span><i class="pip rbc"></i><b id="n-rbc">1,500</b><em>RBC</em></span>
+    <span><i class="pip plt"></i><b id="n-plt">300</b><em>PLT</em></span>
+    <span><i class="pip wbc"></i><b id="n-wbc">3</b><em>WBC</em></span>
+    <span class="micro" id="micro">96 × 54 CHEMISTRY</span>
+  </div>
+</header>
+
+<aside id="top-right" aria-label="Vitals">
+  <div id="status" class="chip" data-phase="0" role="status" aria-live="polite">
+    <i class="pulse"></i><span id="status-text">FLOWING</span>
+  </div>
+  <div class="vitals" aria-label="Clot and flow meters">
+    <div class="vital">
+      <span class="vl">CLOT</span>
+      <div class="meter"><i id="clot-bar"></i></div>
+      <output id="clot-pct">0%</output>
+    </div>
+    <div class="vital">
+      <span class="vl">FLOW</span>
+      <div class="meter flow"><i id="flow-bar"></i></div>
+      <output id="flow-pct">100%</output>
+    </div>
+  </div>
+</aside>
+
+<div id="hint" class="hint">
+  <span class="hint-ring" aria-hidden="true"></span>
+  <span class="hint-main">POKE THE VESSEL WALL</span>
+  <span class="hint-sub">click to wound · drag to widen it</span>
+</div>
+
+<div id="milestone" class="milestone" aria-live="polite" hidden>
+  <div class="mline"><i></i><span>HEMOSTASIS COMPLETE</span><i></i></div>
+  <p>A stable platelet plug has sealed the injury</p>
+</div>
+
+<footer id="controls" aria-label="Controls">
+  <div class="ctrl">
+    <label for="flow">FLOW</label>
+    <input id="flow" type="range" min="0.35" max="1.8" step="0.05" value="1" aria-label="Flow speed">
+    <output id="flow-val" for="flow">1.00×</output>
+  </div>
+  <div class="ctrl">
+    <label for="injury">INJURY</label>
+    <input id="injury" type="range" min="3" max="12" step="0.5" value="5" aria-label="Injury size">
+    <output id="injury-val" for="injury">5.0</output>
+  </div>
+  <div class="ctrl">
+    <label for="hep">HEPARIN</label>
+    <input id="hep" type="range" min="0" max="1" step="1" value="0" aria-label="Heparin: slows clotting">
+    <output id="hep-val" for="hep">OFF</output>
+  </div>
+  <span class="rule" aria-hidden="true"></span>
+  <button id="reset" class="ghost" type="button" title="Reset this drop (R)">RESET</button>
+  <button id="share" class="ghost" type="button" title="Copy a link that replays this drop">COPY LINK</button>
+</footer>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="about" aria-labelledby="about-title">
+  <div class="sheet">
+    <button id="close-about" class="close" type="button" aria-label="Close">×</button>
+    <p class="eyebrow">WHAT AM I LOOKING AT?</p>
+    <h2 id="about-title">One capillary, kept alive.</h2>
+    <p class="lead">A simplified, scientifically inspired toy. Corpuscle is not a medical device or medical advice — it is a small piece of biology you can poke.</p>
+    <div class="facts">
+      <div><b>1,500</b><span>soft red cells squeeze through a pressure-driven plasma, crowding the stenosis and jamming behind a clot.</span></div>
+      <div><b>300</b><span>gold platelets circulate until injury or diffusing ADP wakes them. They roll to the wound, stick, and stack into a plug.</span></div>
+      <div><b>96 × 54</b><span>chemistry grid. Injury releases ADP; the field diffuses, decays, and recruits more platelets. Clot fraction is how much of the wound target is filled.</span></div>
+      <div><b>3</b><span>white cells roll along the walls. The nearest one on an injured wall slows, turns toward the wound and sticks.</span></div>
+    </div>
+    <div class="how">
+      <p><span>POKE</span> Click a vessel wall, or drag along it — a longer drag makes a bigger wound and builds a wider plug.</p>
+      <p><span>WATCH</span> The gold bloom is ADP. Bright platelets are activated; stacked ones are adhered. Flow is the remaining hydraulic conductance.</p>
+      <p><span>PLAY</span> <kbd>H</kbd> toggle heparin, <kbd>R</kbd> reset, <kbd>?</kbd> this sheet. The URL hash carries the seed, sliders and heparin — copy the link to replay the same drop.</p>
+    </div>
+    <div class="made">
+      <p><strong>Written in Blood.</strong> Simulation, collision hash, chemistry, clot and every test are Blood, compiled to WebAssembly. A thin WebGL2 host paints the cells from Blood's buffers. No server, no network, no accounts.</p>
+      <p class="fine">Single offline HTML · simplified model, not medicine · seed <span id="seed-label">—</span></p>
+    </div>
+  </div>
+</dialog>
+
+<div id="clipcursor" hidden aria-hidden="true"><i></i></div>
+
+<div id="titlecard" hidden aria-hidden="true">
+  <div class="tc-glow"></div>
+  <div class="tc-ring"></div>
+  <div class="tc-ring r2"></div>
+  <div class="tc-inner">
+    <svg class="tc-drop" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <radialGradient id="tcdrop" cx="36%" cy="28%" r="78%">
+          <stop offset="0" stop-color="#ffc1a1"/><stop offset=".4" stop-color="#e33a4c"/><stop offset="1" stop-color="#76102a"/>
+        </radialGradient>
+      </defs>
+      <path d="M24 3.5C24 3.5 8.5 22.5 8.5 32.5a15.5 15.5 0 0 0 31 0C39.5 22.5 24 3.5 24 3.5Z" fill="url(#tcdrop)"/>
+      <ellipse cx="20" cy="28" rx="4.6" ry="7.4" fill="#ffe0cc" opacity=".4" transform="rotate(22 20 28)"/>
+    </svg>
+    <p class="tc-kicker">A LIVING DROP OF BLOOD</p>
+    <h2 class="tc-title">Corpuscle<span>.</span></h2>
+    <p class="tc-lead">A living drop of blood, written in <em>Blood</em>.</p>
+    <div class="tc-rule"><i></i><b></b><i></i></div>
+    <p class="tc-foot">SINGLE HTML &nbsp;·&nbsp; OFFLINE &nbsp;·&nbsp; ZERO UNSAFE</p>
+  </div>
+</div>
+
+<div id="fatal" hidden>
+  <div>
+    <h2>Corpuscle needs WebGL 2</h2>
+    <p id="fatal-text">This browser could not create a WebGL 2 canvas. Try a recent desktop browser with hardware acceleration enabled.</p>
+  </div>
+</div>
+
+<script id="wasm-data" type="application/octet-stream">__WASM_BASE64__</script>
+<script>__JS__</script>
+</body>
+</html>

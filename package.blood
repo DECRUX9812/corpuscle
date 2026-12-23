@@ -1,0 +1,5 @@
+Package {
+    name: "corpuscle"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["corpuscle_*", "blood_*"] }
+}

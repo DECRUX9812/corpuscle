@@ -1,0 +1,978 @@
+namespace corpuscle
+
+// Corpuscle's simulation core. A simplified, scientifically inspired toy: pressure-driven
+// soft red cells, recruiting platelets, a diffusing ADP field, a growing haemostatic plug and
+// rolling white cells in one capillary. Everything here is deterministic for a given seed,
+// step number and sequence of injuries. The JavaScript host only supplies time and wounds.
+
+pub const WORLD_W: f32 = 192.0
+pub const WORLD_H: f32 = 108.0
+pub const DT: f32 = 0.016666668
+pub const FLOW_BASE: f32 = 25.0
+pub const TAU: f32 = 6.2831855
+
+pub const NX: u64 = 96
+pub const NY: u64 = 54
+pub const GRID_CELL: f32 = 2.0
+pub const GEOM_N: u64 = 256
+pub const PLUG_BINS: u64 = 96
+
+pub const HASH_W: u64 = 80
+pub const HASH_H: u64 = 45
+pub const HASH_BINS: u64 = 3600
+pub const HASH_X0: f32 = -2.4
+pub const HASH_WORLD_W: f32 = 196.8
+pub const HASH_BIN_W: f32 = 2.46
+pub const HASH_BIN_H: f32 = 2.4
+
+pub const RBC_R: f32 = 1.16
+pub const RBC_DIST: f32 = 2.22
+pub const WBC_R: f32 = 2.35
+pub const TUMBLE_TAU: f32 = 6.2831855
+
+// Slice layouts, in f32 / u32 elements.
+// rbc:  8 per cell  [x, y, vx, vy, angle, tumble, stretch, shade]
+// plt:  8 per cell  [x, y, vx, vy, angle, phase, state (0 resting,1 active,2 adhered), activation]
+// wbc:  8 per cell  [x, y, vx, vy, angle, phase, state (0 rolling,1 stuck), side (0 top,1 bottom)]
+// grid: 4 per cell  [injuryTop, injuryBottom, adp, diffusionScratch], row-major, NY rows of NX
+// plug: 4 per bin   [topThickness, bottomThickness, topTarget, bottomTarget], bins 2 world units
+// geom: 4 per column [topFinal, bottomFinal, topOcclusion, bottomOcclusion], 256 columns
+// stats: 16 [clot, flow, phase, rbcCount, pltCount, wbcCount, activated, adhered, stuckWbc,
+//            adpMax, targetSum, 0, step, 0, elapsedSeconds, 0]
+// scratch: HASH_BINS heads (cell index + 1, 0 empty) followed by one next link per rbc.
+
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+@overflow(wrap)
+fn hash32(a: u32, b: u32, c: u32) -> u32 {
+    let h: u32 = a * 0x9e3779b1 ^ b * 0x85ebca77 ^ c * 0xc2b2ae3d
+    h = h ^ (h >> 16)
+    h = h * 0x7feb352d
+    h = h ^ (h >> 15)
+    h = h * 0x846ca68b
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+fn rand01(seed: u32, a: u32, b: u32) -> f32 {
+    let h = hash32(seed, a, b)
+    (h >> 8).to_f32() / 16777216.0
+}
+
+// ── Vessel geometry ───────────────────────────────────────────────────────────────────────────
+
+/// Gentle curve through the middle of the capillary, world units, y increases downward.
+fn center_y(x: f32) -> f32 {
+    54.0 + 0.55 * std.f32.sin(x * 0.027 + 0.5)
+}
+
+/// Half-height of the healthy vessel: a mild stenosis near x=132 and two slow organic ripples.
+fn half_base(x: f32) -> f32 {
+    let d = (x - 132.0) / 24.0
+    28.9 - 8.8 * std.f32.exp(-d * d) + 1.15 * std.f32.sin(x * 0.052 + 0.6) + 0.55 * std.f32.sin(x * 0.023 + 2.1)
+}
+
+fn base_top(x: f32) -> f32 { center_y(x) - half_base(x) }
+fn base_bottom(x: f32) -> f32 { center_y(x) + half_base(x) }
+
+/// Linear sample of a plug field from the 96 coarse bins. Fields 0/1 are thickness, 2/3 targets.
+fn plug_at(plug: [f32], x: f32, field: u64) -> f32 {
+    let f = fclamp(x * 0.5 - 0.5, 0.0, 95.0)
+    let i0 = f.to_u64()
+    let i1 = if i0 >= 95 { 95 } else { i0 + 1 }
+    let t = f - i0.to_f32()
+    let a = plug[i0 * 4 + field]
+    let b = plug[i1 * 4 + field]
+    a + (b - a) * t
+}
+
+/// Linear sample of the fine (256-column) geometry. Returns final top and bottom wall in world y.
+fn geom_bounds(geom: [f32], x: f32) -> (f32, f32) {
+    let f = fclamp(x / 0.75 - 0.5, 0.0, 255.0)
+    let i0 = f.to_u64()
+    let i1 = if i0 >= 255 { 255 } else { i0 + 1 }
+    let t = f - i0.to_f32()
+    let a = i0 * 4
+    let b = i1 * 4
+    let top = geom[a] + (geom[b] - geom[a]) * t
+    let bot = geom[a + 1] + (geom[b + 1] - geom[a + 1]) * t
+    (top, bot)
+}
+
+/// Local flow speed from a parabolic profile. A constriction accelerates the remaining stream.
+fn flow_u(y: f32, top: f32, bot: f32, flow: f32, speed: f32) -> f32 {
+    let hgt = fmax(bot - top, 2.2)
+    let s = fclamp((y - top) / hgt, 0.0, 1.0)
+    let prof = 4.0 * s * (1.0 - s)
+    let accel = fclamp(18.0 / fmax(hgt * 0.5, 0.8), 1.0, 2.7)
+    FLOW_BASE * flow * speed * accel * (0.30 + 0.70 * std.f32.sqrt(fmax(prof, 0.0)))
+}
+
+fn grid_index(x: f32, y: f32) -> u64 {
+    let ix = fclamp(std.f32.floor(x * 0.5), 0.0, 95.0).to_u64()
+    let iy = fclamp(std.f32.floor(y * 0.5), 0.0, 53.0).to_u64()
+    (iy * NX + ix) * 4
+}
+
+// ── Chemistry ────────────────────────────────────────────────────────────────────────────────
+
+/// Explicit diffusion of ADP with first-order decay and a small release from injured wall.
+/// Bounded 0..1.6; returns the maximum concentration after the update.
+fn diffuse_adp(mut grid: [f32], hep: f32) -> f32 {
+    let decay = 0.055
+    let k = 0.12
+    let inj_release = 0.16 * (1.0 - 0.30 * hep)
+    let keep = 1.0 - decay * DT
+    for iy in 0..NY {
+        for ix in 0..NX {
+            let idx = (iy * NX + ix) * 4
+            let a = grid[idx + 2]
+            let src = (grid[idx] + grid[idx + 1]) * inj_release * DT
+            if ix == 0 || ix == NX - 1 || iy == 0 || iy == NY - 1 {
+                grid[idx + 3] = fclamp(a * keep + src, 0.0, 2.2)
+            } else {
+                let l = grid[idx - 2]
+                let r = grid[idx + 6]
+                let u = grid[idx - NX * 4 + 2]
+                let d = grid[idx + NX * 4 + 2]
+                let v = a + k * (l + r + u + d - 4.0 * a) + src - decay * DT * a
+                grid[idx + 3] = fclamp(v, 0.0, 2.2)
+            }
+        }
+    }
+    let mx: f32 = 0.0
+    for iy in 0..NY {
+        for ix in 0..NX {
+            let idx = (iy * NX + ix) * 4
+            let v = grid[idx + 3]
+            grid[idx + 2] = v
+            if v > mx { mx = v }
+        }
+    }
+    mx
+}
+
+/// Clot maturation: where ADP meets injured wall, fibrin slowly closes part of the remaining gap.
+/// This is deliberately modest; aggregated platelets do most of the work.
+fn maturate(mut plug: [f32], grid: [f32], hep: f32) {
+    let rate = 0.42 * (1.0 - 0.50 * hep)
+    for ix in 0..NX {
+        let base = ix * 4
+        let tt = plug[base + 2]
+        let bt = plug[base + 3]
+        let top_local: f32 = 0.0
+        let bot_local: f32 = 0.0
+        if tt > 0.01 || bt > 0.01 {
+            for j in 0..NY {
+                let idx = (j * NX + ix) * 4
+                let adp = fclamp(grid[idx + 2], 0.0, 1.0)
+                let tv = grid[idx] * adp
+                let bv = grid[idx + 1] * adp
+                if tv > top_local { top_local = tv }
+                if bv > bot_local { bot_local = bv }
+            }
+        }
+        if tt > 0.01 {
+            let th = plug[base]
+            let drive = fmax(top_local, 0.50)
+            plug[base] = fmin(tt, th + rate * drive * (tt - th) * DT)
+        }
+        if bt > 0.01 {
+            let th = plug[base + 1]
+            let drive = fmax(bot_local, 0.50)
+            plug[base + 1] = fmin(bt, th + rate * drive * (bt - th) * DT)
+        }
+    }
+}
+
+fn cap_plug(mut plug: [f32]) {
+    for i in 0..PLUG_BINS {
+        let b = i * 4
+        plug[b] = fclamp(plug[b], 0.0, fmax(plug[b + 2], 0.0))
+        plug[b + 1] = fclamp(plug[b + 1], 0.0, fmax(plug[b + 3], 0.0))
+    }
+}
+
+// ── Geometry, flow and clot fraction ─────────────────────────────────────────────────────────
+
+/// Writes 256 columns of final wall geometry and updates stats[0] (clot fraction),
+/// stats[1] (remaining flow fraction) and stats[10] (target sum). Requires a capped plug.
+fn build_geometry(plug: [f32], mut geom: [f32], mut stats: [f32]) {
+    let base_res: f32 = 0.0
+    let clot_res: f32 = 0.0
+    let target_sum: f32 = 0.0
+    let filled_sum: f32 = 0.0
+    for i in 0..NX {
+        let xb = (i.to_f32() + 0.5) * 2.0
+        let hb = half_base(xb)
+        let occt = plug[i * 4]
+        let occb = plug[i * 4 + 1]
+        let tt = plug[i * 4 + 2]
+        let bt = plug[i * 4 + 3]
+        let top = base_top(xb) + occt
+        let bot = base_bottom(xb) - occb
+        let rem = fmax((bot - top) * 0.5, 1.15)
+        let hb2 = hb * hb
+        let rem2 = rem * rem
+        base_res += 1.0 / (hb2 * hb2)
+        clot_res += 1.0 / (rem2 * rem2)
+        target_sum += tt + bt
+        filled_sum += fmin(occt, tt) + fmin(occb, bt)
+    }
+    let flow = if clot_res > 0.0 { fclamp(base_res / clot_res, 0.0, 1.0) } else { 1.0 }
+    let clot = if target_sum > 0.0 { fclamp(filled_sum / target_sum, 0.0, 1.0) } else { 0.0 }
+    stats[0] = clot
+    stats[1] = flow
+    stats[10] = target_sum
+    for k in 0..GEOM_N {
+        let x = (k.to_f32() + 0.5) * 0.75
+        let occt = plug_at(plug, x, 0)
+        let occb = plug_at(plug, x, 1)
+        geom[k * 4] = base_top(x) + occt
+        geom[k * 4 + 1] = base_bottom(x) - occb
+        geom[k * 4 + 2] = occt
+        geom[k * 4 + 3] = occb
+    }
+}
+
+// ── Platelets ────────────────────────────────────────────────────────────────────────────────
+
+/// Choose the nearest plug column that still has room for another platelet.
+/// Returns (found, away side (0 top, 1 bottom), bin index, target thickness index, target x).
+fn choose_target(plug: [f32], x: f32) -> (bool, u64, u64, u64, f32) {
+    let found: bool = false
+    let best_d: f32 = 1000000.0
+    let best_bin: u64 = 0
+    let best_side: u64 = 0
+    for i in 0..PLUG_BINS {
+        let bx = (i.to_f32() + 0.5) * 2.0
+        let d = std.f32.abs(bx - x)
+        let b = i * 4
+        if plug[b + 2] - plug[b] > 0.035 && d < best_d {
+            found = true
+            best_d = d
+            best_bin = i
+            best_side = 0
+        }
+        if plug[b + 3] - plug[b + 1] > 0.035 && d < best_d {
+            found = true
+            best_d = d
+            best_bin = i
+            best_side = 1
+        }
+    }
+    let tx = (best_bin.to_f32() + 0.5) * 2.0
+    (found, best_side, best_bin, best_bin * 4 + best_side, tx)
+}
+
+fn deposit_plug(mut plug: [f32], base: u64, bin: u64, amount: f32) {
+    let t = plug[base + 2]
+    plug[base] = fmin(t, plug[base] + amount)
+    if bin > 0 {
+        let lb = base - 4
+        if plug[lb + 2] > 0.01 {
+            plug[lb] = fmin(plug[lb + 2], plug[lb] + amount * 0.25)
+        }
+    }
+    if bin + 1 < PLUG_BINS {
+        let rb = base + 4
+        if plug[rb + 2] > 0.01 {
+            plug[rb] = fmin(plug[rb + 2], plug[rb] + amount * 0.25)
+        }
+    }
+}
+
+/// Advances every platelet. Returns (activated including adhered, adhered).
+fn update_platelets(
+    seed: u32,
+    step: u32,
+    speed: f32,
+    flow: f32,
+    hep: f32,
+    geom: [f32],
+    mut grid: [f32],
+    mut plug: [f32],
+    mut plt: [f32],
+) -> (u64, u64) {
+    let n = plt.len() / 8
+    let activated: u64 = 0
+    let adhered: u64 = 0
+    let noise_salt: u32 = (step << 4) ^ 0x51a7
+    for i in 0..n {
+        let b = i * 8
+        let iu = i.to_u32()
+        let x = plt[b]
+        let y = plt[b + 1]
+        let vx = plt[b + 2]
+        let vy = plt[b + 3]
+        let phase = plt[b + 5]
+        let state = plt[b + 6].to_u32()
+        let activation = plt[b + 7]
+        if state == 2 {
+            activated += 1
+            adhered += 1
+            plt[b + 7] = 1.0
+        } else if state == 0 {
+            // Resting platelet drifts with plasma near its wall; it is not fully collision-resolved.
+            let (top, bot) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+            let u = flow_u(y, top, bot, flow, speed)
+            let r1 = rand01(seed, iu, noise_salt ^ 0x3521)
+            let nvx = vx + (u - vx) * 3.2 * DT
+            let nvy = vy + (-vy * 2.0 + (r1 - 0.5) * 9.0) * DT
+            let nx = x + nvx * DT
+            let ny = y + nvy * DT
+            if nx > WORLD_W + 1.5 { nx -= WORLD_W + 3.0 }
+            if nx < -1.5 { nx += WORLD_W + 3.0 }
+            let (t2, b2) = geom_bounds(geom, fclamp(nx, 0.0, WORLD_W))
+            let lo = fmin(t2 + 0.72, (t2 + b2) * 0.5)
+            let hi = fmax(b2 - 0.72, (t2 + b2) * 0.5)
+            ny = fclamp(ny, lo, hi)
+            // Detect injury or diffusing ADP at this cell.
+            let gi = grid_index(fclamp(nx, 0.0, WORLD_W), ny)
+            let inj = grid[gi] + grid[gi + 1]
+            let adp = grid[gi + 2]
+            let threshold = 0.085 + hep * 0.15
+            if inj > 0.085 || adp > threshold {
+                plt[b + 6] = 1.0
+                plt[b + 7] = 0.42
+                plt[b + 2] = nvx * 0.3
+                plt[b + 3] = nvy * 0.3
+                grid[gi + 2] = fmin(2.2, adp + 0.34 * (1.0 - 0.50 * hep))
+                activated += 1
+            } else {
+                plt[b + 6] = 0.0
+                plt[b + 7] = fmax(0.0, activation - 0.02)
+                plt[b + 2] = nvx
+                plt[b + 3] = nvy
+            }
+            plt[b] = nx
+            plt[b + 1] = ny
+            plt[b + 4] = phase
+            plt[b + 5] = phase + (0.9 + 0.4 * rand01(seed, iu, 31)) * DT
+        } else {
+            // Activated platelet: roll toward the nearest open plug surface, then stick and stack.
+            let (found, side, bin, base, bx) = choose_target(plug, x)
+            if found {
+                let jitter = (rand01(seed, iu, 777) - 0.5) * 1.35
+                let tx = bx + jitter
+                let (top_tx, bot_tx) = geom_bounds(geom, fclamp(tx, 0.0, WORLD_W))
+                let ty = if side == 0 { top_tx + 0.28 } else { bot_tx - 0.28 }
+                let dvx = fclamp((tx - x) * 8.0, -17.0, 17.0)
+                let dvy = fclamp((ty - y) * 8.0, -17.0, 17.0)
+                let nvx = vx + (dvx - vx) * 0.20
+                let nvy = vy + (dvy - vy) * 0.20
+                let nx = x + nvx * DT
+                let ny = y + nvy * DT
+                let dx = tx - nx
+                let dy = ty - ny
+                if dx * dx + dy * dy < 0.52 {
+                    // Adhere and add a small stack increment to this column and its neighbours.
+                    plt[b] = tx
+                    plt[b + 1] = ty
+                    plt[b + 2] = 0.0
+                    plt[b + 3] = 0.0
+                    plt[b + 4] = phase
+                    plt[b + 5] = phase
+                    plt[b + 6] = 2.0
+                    plt[b + 7] = 1.0
+                    let t = plug[base + 2]
+                    let amount = fclamp(0.034 * t, 0.24, 0.95)
+                    deposit_plug(mut plug, base, bin, amount)
+                    let gi = grid_index(fclamp(tx, 0.0, WORLD_W), ty)
+                    grid[gi + 2] = fmin(2.2, grid[gi + 2] + 0.055)
+                    activated += 1
+                    adhered += 1
+                } else {
+                    plt[b] = nx
+                    plt[b + 1] = ny
+                    plt[b + 2] = nvx
+                    plt[b + 3] = nvy
+                    plt[b + 4] = phase
+                    plt[b + 5] = phase + 2.4 * DT
+                    plt[b + 6] = 1.0
+                    plt[b + 7] = fmin(1.0, activation + 0.10)
+                    activated += 1
+                }
+            } else {
+                // Nothing left to plug: the activated cell drifts with the remaining stream.
+                let (top, bot) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+                let u = flow_u(y, top, bot, flow, speed)
+                let nvx = vx + (u * 0.66 - vx) * 2.2 * DT
+                let nvy = vy + (-vy * 2.0 + (rand01(seed, iu, noise_salt) - 0.5) * 5.0) * DT
+                let nx = x + nvx * DT
+                let ny = y + nvy * DT
+                if nx > WORLD_W + 1.5 { nx -= WORLD_W + 3.0 }
+                if nx < -1.5 { nx += WORLD_W + 3.0 }
+                let (t2, b2) = geom_bounds(geom, fclamp(nx, 0.0, WORLD_W))
+                ny = fclamp(ny, t2 + 0.72, b2 - 0.72)
+                plt[b] = nx
+                plt[b + 1] = ny
+                plt[b + 2] = nvx
+                plt[b + 3] = nvy
+                plt[b + 4] = phase
+                plt[b + 5] = phase + 2.0 * DT
+                plt[b + 6] = 1.0
+                plt[b + 7] = fmax(0.34, activation - 0.03)
+                activated += 1
+            }
+        }
+    }
+    (activated, adhered)
+}
+
+// ── White blood cells ────────────────────────────────────────────────────────────────────────
+
+/// White cells roll along their preferred wall. Near an open wound on that wall they slow,
+/// turn toward it and stick. Returns the number stuck.
+fn update_wbc(
+    seed: u32,
+    step: u32,
+    speed: f32,
+    flow: f32,
+    geom: [f32],
+    plug: [f32],
+    mut wbc: [f32],
+) -> u64 {
+    let n = wbc.len() / 8
+    let stuck: u64 = 0
+    for k in 0..n {
+        let b = k * 8
+        let ku = k.to_u32()
+        let x = wbc[b]
+        let y = wbc[b + 1]
+        let vx = wbc[b + 2]
+        let vy = wbc[b + 3]
+        let phase = wbc[b + 5]
+        let state = wbc[b + 6].to_u32()
+        let side = (wbc[b + 7].to_u32() & 1).to_u64()
+        let found: bool = false
+        let best_d: f32 = 1000000.0
+        let target_x: f32 = 0.0
+        for i in 0..PLUG_BINS {
+            let pb = i * 4 + side
+            if plug[pb + 2] > 0.05 {
+                let cx = (i.to_f32() + 0.5) * 2.0
+                let d = std.f32.abs(cx - x)
+                if d < best_d {
+                    found = true
+                    best_d = d
+                    target_x = cx
+                }
+            }
+        }
+        // Only the nearest rolling white cell on this wall answers a wound; once one is stuck,
+        // the others keep rolling past.
+        let responder = found
+        if found {
+            let nearest_d = best_d
+            for q in 0..n {
+                if q != k {
+                    let qb = q * 8
+                    let qside = (wbc[qb + 7].to_u32() & 1).to_u64()
+                    if qside == side {
+                        if wbc[qb + 6].to_u32() == 1 {
+                            responder = false
+                        } else {
+                            let qd = std.f32.abs(wbc[qb] - target_x)
+                            if qd < nearest_d {
+                                nearest_d = qd
+                                responder = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let nx = x
+        let ny = y
+        let nvx = vx
+        let nvy = vy
+        let nstate = state
+        let nphase = phase
+        if state == 0 {
+            let roll = (6.8 * speed * flow + 0.9 * flow)
+            if found && responder && best_d < 62.0 {
+                let want = fclamp((target_x - x) * 1.45, -8.5, 8.5)
+                nvx = vx + (want - vx) * 0.11
+            } else {
+                nvx = vx + (roll - vx) * 0.085
+            }
+            nx = x + nvx * DT
+            if nx > WORLD_W + 2.0 { nx -= WORLD_W + 4.0 }
+            if nx < -2.0 { nx += WORLD_W + 4.0 }
+            if found && responder && std.f32.abs(nx - target_x) < 1.05 {
+                nstate = 1
+                nx = target_x
+                nvx = 0.0
+                stuck += 1
+            }
+            let (top, bot) = geom_bounds(geom, fclamp(nx, 0.0, WORLD_W))
+            let ty = if side == 0 { top + WBC_R * 0.80 } else { bot - WBC_R * 0.80 }
+            ny = y + (ty - y) * 0.34
+            nvy = nvy * 0.5 + (ty - y) * 2.0
+            nphase = phase + nvx * DT / WBC_R
+        } else {
+            // Stuck white cell rides outward as the plug thickens under it.
+            let (top, bot) = geom_bounds(geom, fclamp(nx, 0.0, WORLD_W))
+            let ty = if side == 0 { top + WBC_R * 0.80 } else { bot - WBC_R * 0.80 }
+            ny = y + (ty - y) * 0.22
+            nvx = 0.0
+            nvy = 0.0
+            nphase = phase + 0.01 * (rand01(seed, ku, step ^ 0x4b19) - 0.5) * DT
+            stuck += 1
+        }
+        wbc[b] = nx
+        wbc[b + 1] = ny
+        wbc[b + 2] = nvx
+        wbc[b + 3] = nvy
+        wbc[b + 4] = nphase
+        wbc[b + 5] = nphase
+        wbc[b + 6] = nstate.to_f32()
+    }
+    stuck
+}
+
+// ── Red blood cells ──────────────────────────────────────────────────────────────────────────
+
+fn rbc_hash_bin(x: f32, y: f32) -> u64 {
+    let bx = fclamp(std.f32.floor((x - HASH_X0) / HASH_BIN_W), 0.0, 79.0).to_u64()
+    let by = fclamp(std.f32.floor(y / HASH_BIN_H), 0.0, 44.0).to_u64()
+    by * HASH_W + bx
+}
+
+/// Advects, collision-resolves and wall-projects the red cells, then updates their tumble,
+/// stretch and orientation for the renderer.
+fn update_rbc(
+    seed: u32,
+    step: u32,
+    speed: f32,
+    flow: f32,
+    mut scratch: [u32],
+    mut rbc: [f32],
+    wbc: [f32],
+    geom: [f32],
+) {
+    let n = rbc.len() / 8
+    let noise_salt = (step << 4) ^ 0x6c73
+    // 1. Advect softly toward the local parabolic flow, with a little deterministic brownian stir.
+    for i in 0..n {
+        let b = i * 8
+        let iu = i.to_u32()
+        let x = rbc[b]
+        let y = rbc[b + 1]
+        let vx = rbc[b + 2]
+        let vy = rbc[b + 3]
+        let (top, bot) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+        let u = flow_u(y, top, bot, flow, speed)
+        let r1 = rand01(seed, iu, noise_salt ^ 0x1d2b)
+        let nvx = vx + (u - vx) * 3.4 * DT
+        let nvy = vy + (-vy * 2.0 + (r1 - 0.5) * 11.0) * DT
+        let nx = x + nvx * DT
+        let ny = y + nvy * DT
+        if nx > WORLD_W + 2.4 { nx -= WORLD_W + 4.8 }
+        if nx < -2.4 { nx += WORLD_W + 4.8 }
+        // Keep cells from leaving through the top/bottom while in the hidden wrap margin.
+        let (t0, b0) = geom_bounds(geom, fclamp(nx, 0.0, WORLD_W))
+        if b0 - t0 > 2.0 * RBC_R + 0.2 {
+            ny = fclamp(ny, t0 + RBC_R * 0.6, b0 - RBC_R * 0.6)
+        }
+        rbc[b] = nx
+        rbc[b + 1] = ny
+        rbc[b + 2] = nvx
+        rbc[b + 3] = nvy
+    }
+
+    // 2. Build the uniform collision hash (linked lists through scratch).
+    for h in 0..HASH_BINS { scratch[h] = 0 }
+    for i in 0..n {
+        let b = i * 8
+        let bin = rbc_hash_bin(rbc[b], rbc[b + 1])
+        scratch[HASH_BINS + i] = scratch[bin]
+        scratch[bin] = (i + 1).to_u32()
+    }
+
+    // 3. One position-based relaxation pass over neighbouring bins; only pairs j > i are visited.
+    let min_d2 = RBC_DIST * RBC_DIST
+    for i in 0..n {
+        let b = i * 8
+        let xi = rbc[b]
+        let yi = rbc[b + 1]
+        let vxi = rbc[b + 2]
+        let vyi = rbc[b + 3]
+        let bx0 = fclamp(std.f32.floor((xi - HASH_X0) / HASH_BIN_W), 0.0, 79.0).to_i64()
+        let by0 = fclamp(std.f32.floor(yi / HASH_BIN_H), 0.0, 44.0).to_i64()
+        for oy in 0..3 {
+            let by_i = by0 + oy.to_i64() - 1
+            if by_i >= 0 && by_i < 45 {
+                let by = by_i.to_u64()
+                for ox in 0..3 {
+                    let bx_i = bx0 + ox.to_i64() - 1
+                    if bx_i >= 0 && bx_i < 80 {
+                        let bin = by * HASH_W + bx_i.to_u64()
+                        let e = scratch[bin]
+                        while e != 0 {
+                            let j = (e - 1).to_u64()
+                            if j > i {
+                                let jb = j * 8
+                                let dx = rbc[jb] - xi
+                                let dy = rbc[jb + 1] - yi
+                                let d2 = dx * dx + dy * dy
+                                if d2 < min_d2 && d2 > 1.0e-9 {
+                                    let d = std.f32.sqrt(d2)
+                                    let ov = RBC_DIST - d
+                                    let nx = dx / d
+                                    let ny = dy / d
+                                    let half = ov * 0.5
+                                    xi -= nx * half
+                                    yi -= ny * half
+                                    rbc[jb] += nx * half
+                                    rbc[jb + 1] += ny * half
+                                    let rel = (rbc[jb + 2] - vxi) * nx + (rbc[jb + 3] - vyi) * ny
+                                    if rel < 0.0 {
+                                        let imp = -rel * 0.32
+                                        vxi -= nx * imp
+                                        vyi -= ny * imp
+                                        rbc[jb + 2] += nx * imp
+                                        rbc[jb + 3] += ny * imp
+                                    }
+                                }
+                            }
+                            e = scratch[HASH_BINS + j]
+                        }
+                    }
+                }
+            }
+        }
+        rbc[b] = xi
+        rbc[b + 1] = yi
+        rbc[b + 2] = vxi
+        rbc[b + 3] = vyi
+    }
+
+    // 4. Wall projection, a soft push away from white cells, final clamp and visual dynamics.
+    let nw = wbc.len() / 8
+    let wbc_keep = RBC_R + WBC_R * 0.88
+    for i in 0..n {
+        let b = i * 8
+        let iu = i.to_u32()
+        let x = rbc[b]
+        let y = rbc[b + 1]
+        let vx = rbc[b + 2]
+        let vy = rbc[b + 3]
+        let (top, bot) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+        if bot - top < 2.0 * RBC_R + 0.1 {
+            y = (top + bot) * 0.5
+        } else if y < top + RBC_R {
+            y = top + RBC_R
+            if vy < 0.0 { vy = vy * 0.15 }
+        } else if y > bot - RBC_R {
+            y = bot - RBC_R
+            if vy > 0.0 { vy = vy * 0.15 }
+        }
+        for k in 0..nw {
+            let wb = k * 8
+            let dx = x - wbc[wb]
+            let dy = y - wbc[wb + 1]
+            let d2 = dx * dx + dy * dy
+            if d2 < wbc_keep * wbc_keep {
+                let d = std.f32.sqrt(fmax(d2, 1.0e-6))
+                let push = wbc_keep - d
+                if d2 > 1.0e-6 {
+                    x += dx / d * push
+                    y += dy / d * push
+                } else {
+                    y += push
+                }
+            }
+        }
+        // Re-clamp after the white-cell nudge; x barely changes because pushes are mostly vertical.
+        let (t2, b2) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+        if b2 - t2 < 2.0 * RBC_R + 0.1 {
+            y = (t2 + b2) * 0.5
+        } else {
+            y = fclamp(y, t2 + RBC_R, b2 - RBC_R)
+        }
+        // Resolve the visual pose: stretch in fast flow, lean around the local centreline,
+        // tumble at a rate that rises with shear, and keep a per-cell shade.
+        let shade = rbc[b + 7]
+        let spd = std.f32.hypot(vx, vy)
+        let half = fmax((b2 - t2) * 0.5, 1.0)
+        let mid = (t2 + b2) * 0.5
+        let squeeze = fclamp((24.0 - (b2 - t2)) * 0.007, 0.0, 0.15)
+        let want_stretch = fclamp((spd - 7.0) / 62.0 + squeeze, 0.025, 0.37)
+        let stretch = rbc[b + 6] + (want_stretch - rbc[b + 6]) * 0.085
+        let want_angle = fclamp((y - mid) / half, -1.0, 1.0) * 0.46 + (rand01(seed, iu, 91) - 0.5) * 0.18
+        let angle = rbc[b + 4] + (want_angle - rbc[b + 4]) * 0.085
+        let rate = 1.55 + 1.25 * shade + spd * 0.055
+        let tumble = rbc[b + 5] + rate * DT
+        if tumble > TUMBLE_TAU { tumble -= TUMBLE_TAU }
+        rbc[b] = x
+        rbc[b + 1] = y
+        rbc[b + 2] = vx
+        rbc[b + 3] = vy
+        rbc[b + 4] = angle
+        rbc[b + 5] = tumble
+        rbc[b + 6] = stretch
+        rbc[b + 7] = shade
+    }
+}
+
+// ── Public world operations (called by the exports below) ─────────────────────────────────────
+
+fn init_world(
+    seed: u32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut wbc: [f32],
+    mut grid: [f32],
+    mut plug: [f32],
+    mut geom: [f32],
+    mut stats: [f32],
+) {
+    let n_rbc = rbc.len() / 8
+    let n_plt = plt.len() / 8
+    let n_wbc = wbc.len() / 8
+    for x in mut rbc { x = 0.0 }
+    for x in mut plt { x = 0.0 }
+    for x in mut wbc { x = 0.0 }
+    for x in mut grid { x = 0.0 }
+    for x in mut plug { x = 0.0 }
+    for x in mut geom { x = 0.0 }
+    for x in mut stats { x = 0.0 }
+    stats[3] = n_rbc.to_f32()
+    stats[4] = n_plt.to_f32()
+    stats[5] = n_wbc.to_f32()
+
+    // Red cells: stratified along the vessel, random across the lumen, already moving.
+    for i in 0..n_rbc {
+        let b = i * 8
+        let iu = i.to_u32()
+        let x = ((i.to_f32() + rand01(seed, iu, 1)) / fmax(n_rbc.to_f32(), 1.0)) * WORLD_W
+        let (top, bot) = (base_top(x), base_bottom(x))
+        let lo = top + RBC_R + 0.15
+        let hi = bot - RBC_R - 0.15
+        let y = lo + rand01(seed, iu, 2) * fmax(hi - lo, 0.0)
+        rbc[b] = x
+        rbc[b + 1] = y
+        rbc[b + 2] = 11.0 + rand01(seed, iu, 3) * 9.0
+        rbc[b + 3] = (rand01(seed, iu, 4) - 0.5) * 2.5
+        rbc[b + 4] = 0.0
+        rbc[b + 5] = rand01(seed, iu, 5) * TUMBLE_TAU
+        rbc[b + 6] = 0.08
+        rbc[b + 7] = rand01(seed, iu, 6)
+    }
+
+    // Platelets: a small circulating pool, mostly resting, waiting for a signal.
+    for i in 0..n_plt {
+        let b = i * 8
+        let iu = i.to_u32()
+        let x = ((i.to_f32() + rand01(seed, iu, 101)) / fmax(n_plt.to_f32(), 1.0)) * WORLD_W
+        let (top, bot) = (base_top(x), base_bottom(x))
+        let y = top + 0.8 + rand01(seed, iu, 102) * fmax(bot - top - 1.6, 0.0)
+        plt[b] = x
+        plt[b + 1] = y
+        plt[b + 2] = 10.0 + rand01(seed, iu, 103) * 8.0
+        plt[b + 3] = (rand01(seed, iu, 104) - 0.5) * 1.5
+        plt[b + 4] = rand01(seed, iu, 105) * TUMBLE_TAU
+        plt[b + 5] = rand01(seed, iu, 105) * TUMBLE_TAU
+        plt[b + 6] = 0.0
+        plt[b + 7] = 0.0
+    }
+
+    // White cells: three slow rollers, alternating walls.
+    let wbc_x: [f32; 4] = [38.0, 78.0, 132.0, 166.0]
+    let wbc_speed: [f32; 4] = [6.2, 4.8, 6.9, 5.5]
+    for k in 0..n_wbc {
+        let b = k * 8
+        let ku = k.to_u32()
+        let side = k % 2
+        let x = wbc_x[k % 4] + (rand01(seed, ku, 201) - 0.5) * 8.0
+        let (top, bot) = (base_top(x), base_bottom(x))
+        let y = if side == 0 { top + WBC_R * 0.80 } else { bot - WBC_R * 0.80 }
+        wbc[b] = x
+        wbc[b + 1] = y
+        wbc[b + 2] = wbc_speed[k % 4]
+        wbc[b + 3] = 0.0
+        wbc[b + 4] = 0.0
+        wbc[b + 5] = rand01(seed, ku, 202) * TUMBLE_TAU
+        wbc[b + 6] = 0.0
+        wbc[b + 7] = side.to_f32()
+    }
+    build_geometry(plug, mut geom, mut stats)
+    stats[2] = 0.0
+}
+
+fn step_world(
+    seed: u32,
+    step: u32,
+    speed: f32,
+    heparin: f32,
+    mut scratch: [u32],
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut wbc: [f32],
+    mut grid: [f32],
+    mut plug: [f32],
+    mut geom: [f32],
+    mut stats: [f32],
+) {
+    let hep = fclamp(heparin, 0.0, 1.0)
+    let spd = fclamp(speed, 0.25, 2.5)
+    let flow = fclamp(stats[1], 0.0, 1.0)
+    let n_plt = plt.len() / 8
+
+    // 1. Adhered and activated platelets release ADP, then the field diffuses and decays.
+    let release_scale = 1.0 - 0.50 * hep
+    for i in 0..n_plt {
+        let b = i * 8
+        let st = plt[b + 6].to_u32()
+        if st == 1 || st == 2 {
+            let gi = grid_index(fclamp(plt[b], 0.0, WORLD_W), plt[b + 1])
+            let rel = if st == 1 { 0.46 } else { 0.085 }
+            grid[gi + 2] = fmin(2.2, grid[gi + 2] + rel * DT * release_scale)
+        }
+    }
+    release_scale = 0.0
+    let adp_max = diffuse_adp(mut grid, hep)
+
+    // 2. Fibrin maturation, then platelet recruitment / adhesion / deposition.
+    maturate(mut plug, grid, hep)
+    let (activated, adhered) = update_platelets(seed, step, spd, flow, hep, geom, mut grid, mut plug, mut plt)
+    cap_plug(mut plug)
+
+    // 3. New geometry, resistance and observed flow.
+    build_geometry(plug, mut geom, mut stats)
+
+    // 4. White cells then red cells, using this tick's walls.
+    let flow_now = stats[1]
+    let stuck = update_wbc(seed, step, spd, flow_now, geom, plug, mut wbc)
+    update_rbc(seed, step, spd, flow_now, mut scratch, mut rbc, wbc, geom)
+
+    // 5. Bookkeeping for the HUD and tests.
+    let clot = stats[0]
+    let target = stats[10]
+    let phase: u32 = 0
+    if target > 0.01 {
+        if clot >= 0.975 {
+            phase = 3
+        } else if clot >= 0.10 {
+            phase = 2
+        } else {
+            phase = 1
+        }
+    }
+    stats[2] = phase.to_f32()
+    stats[6] = activated.to_f32()
+    stats[7] = adhered.to_f32()
+    stats[8] = stuck.to_f32()
+    stats[9] = adp_max
+    stats[12] = step.to_f32()
+    stats[14] = step.to_f32() * DT
+}
+
+/// Applies a wound to one wall. `x` is world x (clamped to the usable channel), `side` 0 top /
+/// 1 bottom, `radius` the half-width of the injury along the wall. Repeated or dragged wounds
+/// accumulate with max(), so overlapping pokes reinforce rather than erase each other.
+fn injure_world(x: f32, radius: f32, side: u32, mut grid: [f32], mut plug: [f32], mut stats: [f32]) -> u32 {
+    let cx = fclamp(x, 6.0, WORLD_W - 6.0)
+    let r = fclamp(radius, 2.2, 17.0)
+    let sd = (side & 1).to_u64()
+    let cy = if sd == 0 { base_top(cx) } else { base_bottom(cx) }
+    let hb = half_base(cx)
+    // Peak occlusion leaves a tiny residual lumen, so even a large plug keeps a visible thread.
+    let peak = fmin(hb * 2.0 - 2.1, fmax(9.0, hb * 1.72 + r * 0.30))
+    let touched: u32 = 0
+
+    // Injured wall cells: an elliptical patch just inside the vessel around the epicentre.
+    let iy0 = fclamp(std.f32.floor((cy - r * 1.15) * 0.5), 0.0, 53.0).to_u64()
+    let iy1 = fclamp(std.f32.floor((cy + r * 1.15) * 0.5), 0.0, 53.0).to_u64()
+    let ix0 = fclamp(std.f32.floor((cx - r) * 0.5), 0.0, 95.0).to_u64()
+    let ix1 = fclamp(std.f32.floor((cx + r) * 0.5), 0.0, 95.0).to_u64()
+    for iy in iy0..=iy1 {
+        for ix in ix0..=ix1 {
+            let px = (ix.to_f32() + 0.5) * 2.0
+            let py = (iy.to_f32() + 0.5) * 2.0
+            let dx = px - cx
+            let dy = py - cy
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d < r * 1.10 {
+                let q = 1.0 - (d / (r * 1.10)) * (d / (r * 1.10))
+                let val = fclamp(q * 1.35, 0.0, 1.0)
+                let gi = (iy * NX + ix) * 4 + sd
+                if val > grid[gi] {
+                    grid[gi] = val
+                    touched += 1
+                }
+                // Initial ADP burst from the injured wall, strongest at the centre.
+                grid[(iy * NX + ix) * 4 + 2] = fmin(2.2, grid[(iy * NX + ix) * 4 + 2] + 1.05 * val)
+            }
+        }
+    }
+
+    // Target plug profile: a smooth lens centred on the wound, widest at its middle.
+    for ix in 0..PLUG_BINS {
+        let bx = (ix.to_f32() + 0.5) * 2.0
+        let df = (bx - cx) / r
+        if df > -1.0 && df < 1.0 {
+            let taper = std.f32.sqrt(fmax(0.0, 1.0 - df * df))
+            let target = peak * taper
+            let ti = ix * 4 + 2 + sd
+            if target > plug[ti] { plug[ti] = target }
+        }
+    }
+    if stats[2] < 1.0 { stats[2] = 1.0 }
+    touched
+}
+
+// ── WebAssembly ABI exports ──────────────────────────────────────────────────────────────────
+// Slices cross as (pointer, length) in wasm linear memory. The host owns those buffers:
+// it allocates them with blood_alloc, passes the same pointers every tick, and reads them for
+// rendering. No hidden globals: the whole world lives in the buffers handed in here.
+
+@export("corpuscle_init")
+pub fn export_init(
+    seed: u32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut wbc: [f32],
+    mut grid: [f32],
+    mut plug: [f32],
+    mut geom: [f32],
+    mut stats: [f32],
+) -> u32 {
+    init_world(seed, mut rbc, mut plt, mut wbc, mut grid, mut plug, mut geom, mut stats)
+    (rbc.len() / 8).to_u32()
+}
+
+@export("corpuscle_step")
+pub fn export_step(
+    seed: u32,
+    step: u32,
+    speed: f32,
+    heparin: f32,
+    mut scratch: [u32],
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut wbc: [f32],
+    mut grid: [f32],
+    mut plug: [f32],
+    mut geom: [f32],
+    mut stats: [f32],
+) -> u32 {
+    step_world(seed, step, speed, heparin, mut scratch, mut rbc, mut plt, mut wbc, mut grid, mut plug, mut geom, mut stats)
+    stats[2].to_u32()
+}
+
+@export("corpuscle_injure")
+pub fn export_injure(
+    x: f32,
+    radius: f32,
+    side: u32,
+    mut grid: [f32],
+    mut plug: [f32],
+    mut stats: [f32],
+) -> u32 {
+    injure_world(x, radius, side, mut grid, mut plug, mut stats)
+}

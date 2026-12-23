@@ -1,0 +1,1770 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Corpuscle — a living drop of blood, written in Blood</title>
+<meta name="description" content="A living drop of blood in your browser. Poke a capillary wall, platelets pile up, a clot forms, flow chokes. A simplified, scientifically inspired toy written in Blood.">
+<meta name="theme-color" content="#100515">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23170a1d'/%3E%3Cpath d='M32 10C32 10 15 30 15 41a17 17 0 0 0 34 0C49 30 32 10 32 10Z' fill='%23d9324a'/%3E%3Cpath d='M32 10C32 10 15 30 15 41a17 17 0 0 0 8 14C25 44 25 28 32 10Z' fill='%23ff8277' opacity='.55'/%3E%3Ccircle cx='38' cy='44' r='7' fill='%237a1024' opacity='.45'/%3E%3C/svg%3E">
+<style>:root {
+  --ink: #f8eaee;
+  --muted: rgba(240, 210, 222, .64);
+  --faint: rgba(240, 210, 222, .38);
+  --line: rgba(255, 224, 234, .14);
+  --glass: rgba(16, 6, 20, .58);
+  --glass-strong: rgba(15, 6, 19, .86);
+  --rose: #ff8c96;
+  --rose-hot: #ff5e6c;
+  --gold: #ffd075;
+  --gold-deep: #f0a33a;
+  --cream: #ffe8c7;
+  --mint: #cde8cb;
+  --mono: "SF Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: "Avenir Next", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #100514; color: var(--ink); }
+body {
+  font-family: var(--mono);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+button, input { font-family: inherit; }
+button { color: inherit; }
+::selection { background: rgba(255, 208, 117, .25); }
+
+#scene { position: fixed; inset: 0; background: #100514; }
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; outline: none; }
+#gl.hot { cursor: cell; }
+
+/* ── Top left ─────────────────────────────────────────────────────────────── */
+#top-left {
+  position: fixed;
+  top: clamp(14px, 2vw, 28px);
+  left: clamp(16px, 2.4vw, 34px);
+  z-index: 4;
+  pointer-events: none;
+  text-shadow: 0 1px 16px rgba(8, 2, 10, .8);
+}
+.brand { display: flex; align-items: center; gap: 11px; }
+.mark { width: 31px; height: 31px; filter: drop-shadow(0 0 13px rgba(255, 90, 100, .36)); flex: none; }
+.brand-text h1 {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: clamp(13px, 1.05vw, 15px);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: .34em;
+  color: #fff1f3;
+}
+.tag {
+  margin: 6px 0 0;
+  font-size: 8.5px;
+  letter-spacing: .25em;
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.round {
+  pointer-events: auto;
+  margin-left: 6px;
+  width: 24px; height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(20, 8, 24, .36);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: color .2s, border-color .2s, background .2s;
+}
+.round:hover, .round:focus-visible { color: var(--ink); border-color: rgba(255, 214, 222, .42); background: rgba(40, 16, 44, .55); outline: none; }
+
+.counts {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 19px 0 0 42px;
+  font-size: 10px;
+  letter-spacing: .12em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.counts span { display: inline-flex; align-items: center; gap: 6px; }
+.counts b { color: #fbeff2; font-weight: 600; letter-spacing: .075em; font-variant-numeric: tabular-nums; }
+.counts em { font-style: normal; font-size: 8.5px; letter-spacing: .2em; opacity: .68; }
+.pip { width: 6px; height: 6px; border-radius: 50%; display: inline-block; box-shadow: 0 0 9px currentColor; }
+.pip.rbc { background: #f04557; color: #f04557; }
+.pip.plt { background: #ffd075; color: #ffd075; }
+.pip.wbc { background: #d8c8ff; color: #d8c8ff; }
+.counts .micro { margin-left: 8px; padding-left: 16px; border-left: 1px solid rgba(255, 230, 236, .16); font-size: 8px; letter-spacing: .17em; opacity: .42; }
+
+/* ── Top right ────────────────────────────────────────────────────────────── */
+#top-right {
+  position: fixed;
+  top: clamp(14px, 2vw, 28px);
+  right: clamp(16px, 2.4vw, 34px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 13px;
+  pointer-events: none;
+  text-shadow: 0 1px 14px rgba(8, 2, 10, .85);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 13px 7px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 220, 228, .16);
+  background: var(--glass);
+  backdrop-filter: blur(16px) saturate(1.15);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .2em;
+  color: #ffe3d2;
+  box-shadow: 0 8px 26px rgba(5, 1, 8, .24), inset 0 1px 0 rgba(255, 255, 255, .05);
+  transition: color .35s, border-color .35s, background .35s;
+}
+.chip .pulse {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px rgba(255, 255, 255, .06), 0 0 12px currentColor;
+  animation: breathe 2.8s ease-in-out infinite;
+}
+.chip[data-phase="1"] { color: var(--gold); border-color: rgba(255, 208, 117, .34); }
+.chip[data-phase="2"] { color: #ffc45e; border-color: rgba(255, 196, 94, .34); }
+.chip[data-phase="2"] .pulse { animation-duration: 1.15s; }
+.chip[data-phase="3"] { color: var(--mint); border-color: rgba(205, 232, 203, .32); }
+.chip[data-phase="3"] .pulse { animation: none; box-shadow: 0 0 10px currentColor; }
+@keyframes breathe { 0%,100% { transform: scale(1); opacity: .75; } 50% { transform: scale(1.25); opacity: 1; } }
+
+.vitals { display: flex; flex-direction: column; gap: 7px; width: 178px; }
+.vital { display: grid; grid-template-columns: 34px 1fr 38px; align-items: center; gap: 8px; font-size: 8.5px; letter-spacing: .17em; }
+.vital .vl { color: var(--muted); font-weight: 500; }
+.vital output { text-align: right; font-size: 9.5px; letter-spacing: .04em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.meter { height: 3px; border-radius: 3px; background: rgba(255, 228, 235, .13); overflow: hidden; position: relative; }
+.meter i { position: absolute; inset: 0 auto 0 0; width: 0%; border-radius: 3px; background: linear-gradient(90deg, #ff7c61, var(--gold)); box-shadow: 0 0 10px rgba(255, 190, 100, .55); transition: width .16s linear; }
+.meter.flow i { background: linear-gradient(90deg, #ff687e, #ffc4b0); box-shadow: 0 0 10px rgba(255, 120, 140, .45); }
+
+/* ── Hint & milestone ─────────────────────────────────────────────────────── */
+.hint {
+  position: fixed;
+  left: 50%;
+  top: 15.4%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  text-align: center;
+  text-shadow: 0 2px 18px rgba(6, 1, 8, .9);
+  transition: opacity .9s ease, transform .9s ease;
+  animation: hintIn 1.4s ease both .5s;
+}
+.hint.gone { animation: none; opacity: 0; transform: translate(-50%, -62%); }
+.hint-main { font-size: 11px; font-weight: 600; letter-spacing: .34em; color: #ffe9d2; padding-left: .34em; }
+.hint-sub { font-family: var(--sans); font-size: 11px; letter-spacing: .04em; font-weight: 400; color: var(--muted); }
+.hint-ring { width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(255, 217, 145, .9); box-shadow: 0 0 0 0 rgba(255, 208, 117, .5); animation: ping 2.2s ease-out infinite; margin-bottom: 3px; }
+@keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(255, 208, 117, .55); } 70%,100% { box-shadow: 0 0 0 12px rgba(255, 208, 117, 0); } }
+@keyframes hintIn { from { opacity: 0; } to { opacity: 1; } }
+
+.milestone {
+  position: fixed;
+  left: 50%;
+  top: 14.2%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  text-align: center;
+  pointer-events: none;
+  animation: milestoneIn 1.1s cubic-bezier(.2, .7, .2, 1) both;
+  text-shadow: 0 2px 24px rgba(8, 1, 12, 1), 0 0 34px rgba(255, 190, 120, .18);
+}
+.milestone[hidden] { display: none; }
+.milestone.out { animation: milestoneOut .9s ease both; }
+.milestone .mline { display: flex; align-items: center; justify-content: center; gap: 15px; }
+.milestone .mline span {
+  font-size: clamp(15px, 1.8vw, 27px);
+  font-weight: 650;
+  letter-spacing: .32em;
+  padding-left: .32em;
+  color: #ffe6bc;
+  white-space: nowrap;
+}
+.milestone .mline i { display: block; width: clamp(26px, 4vw, 72px); height: 1px; background: linear-gradient(90deg, transparent, rgba(255, 214, 150, .8)); }
+.milestone .mline i:last-child { transform: scaleX(-1); }
+.milestone p { margin: 13px 0 0; font-family: var(--sans); font-size: 14px; letter-spacing: .05em; color: rgba(255, 232, 220, .72); }
+@keyframes milestoneIn { from { opacity: 0; transform: translate(-50%, -44%) scale(.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+@keyframes milestoneOut { to { opacity: 0; transform: translate(-50%, -58%); } }
+
+/* ── Bottom controls ──────────────────────────────────────────────────────── */
+#controls {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(12px, 2vw, 26px);
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.6vw, 22px);
+  padding: 10px 14px 10px 20px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 224, 234, .13);
+  background: linear-gradient(180deg, rgba(30, 12, 36, .62), rgba(13, 5, 17, .66));
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 16px 46px rgba(5, 1, 8, .36), inset 0 1px 0 rgba(255, 255, 255, .05);
+  opacity: .58;
+  transition: opacity .35s ease, border-color .35s ease, background .35s ease;
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+}
+#controls:hover, #controls:focus-within { opacity: 1; border-color: rgba(255, 224, 234, .22); background: linear-gradient(180deg, rgba(32, 13, 38, .8), rgba(13, 5, 17, .84)); }
+
+.ctrl { display: flex; align-items: center; gap: 9px; }
+.ctrl label { font-size: 8.5px; font-weight: 550; letter-spacing: .19em; color: var(--muted); }
+.ctrl output { min-width: 37px; font-size: 10px; letter-spacing: .02em; color: #fff0f3; font-variant-numeric: tabular-nums; }
+.ctrl output#hep-val { min-width: 24px; }
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: clamp(56px, 5.3vw, 86px);
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  --val: 50%;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 157, 137, .95) 0%, var(--gold) var(--val), rgba(255, 230, 236, .16) var(--val), rgba(255, 230, 236, .16) 100%);
+}
+input[type="range"]::-moz-range-track { height: 2px; border-radius: 2px; background: rgba(255, 230, 236, .16); }
+input[type="range"]::-moz-range-progress { height: 2px; border-radius: 2px; background: linear-gradient(90deg, rgba(255, 157, 137, .95), var(--gold)); }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 11px; height: 11px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #fff1df;
+  box-shadow: 0 0 0 3px rgba(16, 6, 20, .62), 0 0 12px rgba(255, 196, 118, .55);
+  transition: transform .15s, box-shadow .15s;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 11px; height: 11px; border: 0; border-radius: 50%;
+  background: #fff1df; box-shadow: 0 0 0 3px rgba(16, 6, 20, .62), 0 0 12px rgba(255, 196, 118, .55);
+}
+input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.18); box-shadow: 0 0 0 3px rgba(16, 6, 20, .62), 0 0 17px rgba(255, 206, 128, .8); }
+input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(16, 6, 20, .75), 0 0 0 5px rgba(255, 217, 150, .42); }
+input[type="range"]:focus-visible { outline: none; }
+#hep { width: 42px; }
+#controls .rule { width: 1px; align-self: stretch; background: rgba(255, 228, 235, .13); margin: 2px 0; }
+.ghost {
+  border: 0;
+  background: transparent;
+  padding: 5px 2px;
+  cursor: pointer;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: .18em;
+  color: rgba(255, 231, 237, .72);
+  transition: color .2s, text-shadow .2s;
+}
+.ghost:hover, .ghost:focus-visible { color: #fff; text-shadow: 0 0 14px rgba(255, 180, 180, .55); outline: none; }
+
+/* ── Toast ────────────────────────────────────────────────────────────────── */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(78px, 9vh, 104px);
+  transform: translate(-50%, 8px);
+  z-index: 8;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--glass-strong);
+  border: 1px solid rgba(255, 224, 234, .16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 9.5px;
+  font-weight: 550;
+  letter-spacing: .18em;
+  color: var(--cream);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .25s, transform .25s;
+  white-space: nowrap;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ── About sheet ──────────────────────────────────────────────────────────── */
+dialog#about {
+  border: 1px solid rgba(255, 224, 234, .17);
+  border-radius: 20px;
+  padding: 0;
+  width: min(630px, calc(100vw - 28px));
+  max-height: min(86vh, 780px);
+  color: var(--ink);
+  background: linear-gradient(155deg, rgba(31, 12, 38, .97), rgba(12, 5, 17, .985));
+  box-shadow: 0 30px 100px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .07);
+  overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+dialog#about::backdrop { background: rgba(7, 2, 11, .66); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+dialog#about[open] { animation: sheetIn .32s cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes sheetIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+.sheet { position: relative; padding: clamp(24px, 4vw, 42px); }
+.close {
+  position: absolute; top: 14px; right: 14px;
+  width: 30px; height: 30px;
+  border-radius: 50%; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .04); color: var(--muted);
+  font-size: 18px; line-height: 1; cursor: pointer;
+  transition: color .2s, background .2s;
+}
+.close:hover, .close:focus-visible { color: #fff; background: rgba(255, 255, 255, .1); outline: none; }
+.eyebrow { margin: 0 0 12px; font-size: 8.5px; font-weight: 600; letter-spacing: .3em; color: var(--gold); }
+.sheet h2 { margin: 0 0 15px; font-family: var(--sans); font-weight: 600; font-size: clamp(25px, 3.4vw, 35px); letter-spacing: -.025em; line-height: 1.05; color: #fff2f4; }
+.lead { margin: 0 0 24px; font-family: var(--sans); font-size: 15px; line-height: 1.55; color: rgba(244, 220, 228, .82); }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; border: 1px solid rgba(255, 228, 235, .1); border-radius: 13px; overflow: hidden; background: rgba(255, 228, 235, .1); }
+.facts div { background: rgba(25, 10, 31, .92); padding: 15px 16px 16px; }
+.facts b { display: block; margin-bottom: 5px; font-size: 11px; font-weight: 600; letter-spacing: .1em; color: var(--gold); }
+.facts span { display: block; font-family: var(--sans); font-size: 12.5px; line-height: 1.48; color: rgba(240, 214, 223, .76); }
+.how { margin: 21px 0 0; }
+.how p { margin: 0 0 10px; display: grid; grid-template-columns: 55px 1fr; gap: 8px; align-items: baseline; font-family: var(--sans); font-size: 13px; line-height: 1.5; color: rgba(240, 214, 223, .82); }
+.how p span { font-family: var(--mono); font-size: 8.5px; font-weight: 600; letter-spacing: .18em; color: var(--rose); }
+kbd { font-family: var(--mono); font-size: 10px; padding: 2px 5px; border-radius: 4px; border: 1px solid rgba(255, 228, 235, .18); background: rgba(255, 255, 255, .05); color: #ffe9d2; }
+.made { margin-top: 22px; padding-top: 18px; border-top: 1px solid rgba(255, 228, 235, .1); }
+.made p { margin: 0 0 9px; font-family: var(--sans); font-size: 12.5px; line-height: 1.55; color: rgba(238, 211, 220, .76); }
+.made strong { color: #fff1f3; font-weight: 600; }
+.made .fine { font-family: var(--mono); font-size: 8.5px; letter-spacing: .13em; line-height: 1.6; color: var(--faint); margin-top: 14px; }
+#seed-label { color: var(--gold); }
+
+/* ── Fatal fallback ───────────────────────────────────────────────────────── */
+#fatal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: #100514; text-align: center; }
+#fatal[hidden] { display: none; }
+#fatal h2 { font-family: var(--sans); font-weight: 600; font-size: 24px; margin: 0 0 10px; }
+#fatal p { font-family: var(--sans); color: var(--muted); font-size: 14px; max-width: 420px; line-height: 1.5; }
+
+/* ── Responsive ───────────────────────────────────────────────────────────── */
+@media (max-width: 980px) {
+  .counts .micro { display: none; }
+  .vitals { width: 152px; }
+}
+@media (max-width: 760px) {
+  #top-left { top: 14px; left: 14px; }
+  #top-right { top: 14px; right: 14px; }
+  .counts { margin-left: 2px; margin-top: 13px; gap: 11px; font-size: 9px; }
+  .counts .micro { display: none; }
+  .tag { font-size: 7.5px; }
+  .vitals { width: 132px; gap: 5px; }
+  .vital { grid-template-columns: 29px 1fr 34px; gap: 5px; }
+  #controls {
+    padding: 9px 10px 9px 13px;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    white-space: normal;
+    border-radius: 14px;
+    width: min(560px, calc(100vw - 16px));
+    opacity: .78;
+  }
+  .ctrl { gap: 6px; }
+  input[type="range"] { width: 56px; }
+  #hep { width: 34px; }
+  #controls .rule { display: none; }
+  .hint { top: 20%; width: 90%; }
+  .milestone { top: 20%; width: 94%; }
+  .milestone .mline { gap: 8px; }
+  .milestone .mline span { letter-spacing: .25em; padding-left: .25em; font-size: 13px; }
+  .milestone .mline i { width: 18px; }
+  .facts { grid-template-columns: 1fr; }
+  dialog#about { border-radius: 16px; }
+}
+@media (max-width: 430px) {
+  .counts { gap: 9px; }
+  .counts em { display: none; }
+  .brand-text h1 { letter-spacing: .26em; }
+  .vitals { display: none; }
+  #controls { gap: 8px 10px; }
+  input[type="range"] { width: 48px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hint, .hint-ring, .chip .pulse, .milestone, dialog#about[open] { animation: none !important; }
+  #controls, .hint, .milestone, #toast { transition-duration: .01s !important; }
+}
+
+/* ── Closing title card (shown by the launch-clip recorder) ───────────────── */
+#titlecard {
+  position: fixed; inset: 0; z-index: 20;
+  display: grid; place-items: center;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 70% 85% at 50% 48%, rgba(92, 22, 67, .72) 0%, rgba(46, 12, 48, .86) 38%, rgba(17, 5, 24, .985) 72%, #0a0310 100%);
+  opacity: 0;
+  transition: opacity 1.15s ease;
+  pointer-events: none;
+}
+#titlecard[hidden] { display: none; }
+#titlecard.show { opacity: 1; }
+.tc-glow {
+  position: absolute; width: 72vw; height: 72vw; left: 50%; top: 46%; transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(255, 104, 84, .16) 0%, rgba(255, 180, 92, .07) 26%, rgba(110, 30, 110, .10) 48%, transparent 70%);
+  filter: blur(6px);
+}
+.tc-ring {
+  position: absolute; left: 50%; top: 46%; width: min(76vw, 1050px); aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 224, 214, .075); border-radius: 50%;
+}
+.tc-ring.r2 { width: min(55vw, 760px); border-color: rgba(255, 210, 170, .055); }
+.tc-inner { position: relative; text-align: center; padding: 28px 24px; transform: translateY(-2.2vh); }
+.tc-drop { width: clamp(30px, 3.2vw, 46px); height: clamp(30px, 3.2vw, 46px); display: block; margin: 0 auto 25px; filter: drop-shadow(0 0 28px rgba(255, 92, 100, .5)); opacity: .96; }
+.tc-kicker { margin: 0 0 20px; font-family: var(--mono); font-size: clamp(8px, .8vw, 11px); font-weight: 600; letter-spacing: .42em; padding-left: .42em; color: rgba(255, 220, 210, .66); }
+.tc-title {
+  margin: 0; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  font-weight: 400; font-size: clamp(68px, 10.2vw, 178px); line-height: .92; letter-spacing: -.045em;
+  color: #fff0e8;
+  text-shadow: 0 18px 70px rgba(4, 1, 8, .55), 0 0 90px rgba(255, 110, 110, .14);
+}
+.tc-title span { color: #ff7780; margin-left: .015em; text-shadow: 0 0 44px rgba(255, 100, 110, .55); }
+.tc-lead { margin: clamp(18px, 2.4vh, 28px) 0 0; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-style: italic; font-size: clamp(17px, 1.75vw, 29px); letter-spacing: .01em; color: rgba(250, 228, 218, .88); }
+.tc-lead em { color: #ffd27c; font-style: italic; }
+.tc-rule { display: flex; align-items: center; justify-content: center; gap: 12px; margin: clamp(24px, 3.8vh, 42px) auto clamp(16px, 2.4vh, 26px); }
+.tc-rule i { width: clamp(40px, 6vw, 112px); height: 1px; background: linear-gradient(90deg, transparent, rgba(255, 211, 172, .40)); }
+.tc-rule i:last-child { transform: scaleX(-1); }
+.tc-rule b { width: 4px; height: 4px; border-radius: 50%; background: #ffc371; box-shadow: 0 0 16px rgba(255, 190, 110, .7); }
+.tc-foot { margin: 0; font-family: var(--mono); font-size: clamp(8px, .72vw, 10px); font-weight: 500; letter-spacing: .28em; color: rgba(244, 218, 226, .56); }
+
+/* ── Cursor overlay for the headless launch-clip recorder (off in normal use) ── */
+#clipcursor {
+  position: fixed; left: 0; top: 0; z-index: 25;
+  width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%;
+  border: 1.5px solid rgba(255, 245, 236, .85);
+  box-shadow: 0 1px 10px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(8, 2, 10, .35);
+  pointer-events: none; will-change: left, top, transform;
+  transition: transform .1s ease, border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+#clipcursor[hidden] { display: none; }
+#clipcursor i {
+  position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%;
+  background: #fff3e8; box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
+}
+#clipcursor.hot { border-color: #ffd27a; box-shadow: 0 1px 8px rgba(0, 0, 0, .5), 0 0 16px rgba(255, 196, 100, .45); }
+#clipcursor.down { transform: scale(.68); background: rgba(255, 205, 120, .22); border-color: #ffd27a; }
+
+/* ── Deterministic frame-capture mode (only switched on by clip/record.mjs) ─── */
+.capture *, .capture *::before, .capture *::after { animation: none !important; transition: none !important; }
+</style>
+</head>
+<body>
+<div id="scene" aria-hidden="true">
+  <canvas id="gl" aria-label="A living capillary: red blood cells tumble through deep aubergine plasma, with gold platelets and pale white blood cells."></canvas>
+</div>
+
+<header id="top-left">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <radialGradient id="dropg" cx="38%" cy="30%" r="75%">
+          <stop offset="0" stop-color="#ff9a78"/><stop offset=".42" stop-color="#e03248"/><stop offset="1" stop-color="#7c1028"/>
+        </radialGradient>
+      </defs>
+      <path d="M24 3.5C24 3.5 8.5 22.5 8.5 32.5a15.5 15.5 0 0 0 31 0C39.5 22.5 24 3.5 24 3.5Z" fill="url(#dropg)"/>
+      <ellipse cx="20" cy="28" rx="4.6" ry="7.4" fill="#ffd0bd" opacity=".38" transform="rotate(22 20 28)"/>
+      <circle cx="28.5" cy="34" r="5.2" fill="#6f0b22" opacity=".38"/>
+    </svg>
+    <div class="brand-text">
+      <h1>CORPUSCLE</h1>
+      <p class="tag">A LIVING DROP OF BLOOD</p>
+    </div>
+    <button id="info-btn" class="round" type="button" aria-label="What am I looking at?" title="What am I looking at? (?)">?</button>
+  </div>
+  <div class="counts" aria-label="Cell counts">
+    <span><i class="pip rbc"></i><b id="n-rbc">1,500</b><em>RBC</em></span>
+    <span><i class="pip plt"></i><b id="n-plt">300</b><em>PLT</em></span>
+    <span><i class="pip wbc"></i><b id="n-wbc">3</b><em>WBC</em></span>
+    <span class="micro" id="micro">96 × 54 CHEMISTRY</span>
+  </div>
+</header>
+
+<aside id="top-right" aria-label="Vitals">
+  <div id="status" class="chip" data-phase="0" role="status" aria-live="polite">
+    <i class="pulse"></i><span id="status-text">FLOWING</span>
+  </div>
+  <div class="vitals" aria-label="Clot and flow meters">
+    <div class="vital">
+      <span class="vl">CLOT</span>
+      <div class="meter"><i id="clot-bar"></i></div>
+      <output id="clot-pct">0%</output>
+    </div>
+    <div class="vital">
+      <span class="vl">FLOW</span>
+      <div class="meter flow"><i id="flow-bar"></i></div>
+      <output id="flow-pct">100%</output>
+    </div>
+  </div>
+</aside>
+
+<div id="hint" class="hint">
+  <span class="hint-ring" aria-hidden="true"></span>
+  <span class="hint-main">POKE THE VESSEL WALL</span>
+  <span class="hint-sub">click to wound · drag to widen it</span>
+</div>
+
+<div id="milestone" class="milestone" aria-live="polite" hidden>
+  <div class="mline"><i></i><span>HEMOSTASIS COMPLETE</span><i></i></div>
+  <p>A stable platelet plug has sealed the injury</p>
+</div>
+
+<footer id="controls" aria-label="Controls">
+  <div class="ctrl">
+    <label for="flow">FLOW</label>
+    <input id="flow" type="range" min="0.35" max="1.8" step="0.05" value="1" aria-label="Flow speed">
+    <output id="flow-val" for="flow">1.00×</output>
+  </div>
+  <div class="ctrl">
+    <label for="injury">INJURY</label>
+    <input id="injury" type="range" min="3" max="12" step="0.5" value="5" aria-label="Injury size">
+    <output id="injury-val" for="injury">5.0</output>
+  </div>
+  <div class="ctrl">
+    <label for="hep">HEPARIN</label>
+    <input id="hep" type="range" min="0" max="1" step="1" value="0" aria-label="Heparin: slows clotting">
+    <output id="hep-val" for="hep">OFF</output>
+  </div>
+  <span class="rule" aria-hidden="true"></span>
+  <button id="reset" class="ghost" type="button" title="Reset this drop (R)">RESET</button>
+  <button id="share" class="ghost" type="button" title="Copy a link that replays this drop">COPY LINK</button>
+</footer>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="about" aria-labelledby="about-title">
+  <div class="sheet">
+    <button id="close-about" class="close" type="button" aria-label="Close">×</button>
+    <p class="eyebrow">WHAT AM I LOOKING AT?</p>
+    <h2 id="about-title">One capillary, kept alive.</h2>
+    <p class="lead">A simplified, scientifically inspired toy. Corpuscle is not a medical device or medical advice — it is a small piece of biology you can poke.</p>
+    <div class="facts">
+      <div><b>1,500</b><span>soft red cells squeeze through a pressure-driven plasma, crowding the stenosis and jamming behind a clot.</span></div>
+      <div><b>300</b><span>gold platelets circulate until injury or diffusing ADP wakes them. They roll to the wound, stick, and stack into a plug.</span></div>
+      <div><b>96 × 54</b><span>chemistry grid. Injury releases ADP; the field diffuses, decays, and recruits more platelets. Clot fraction is how much of the wound target is filled.</span></div>
+      <div><b>3</b><span>white cells roll along the walls. The nearest one on an injured wall slows, turns toward the wound and sticks.</span></div>
+    </div>
+    <div class="how">
+      <p><span>POKE</span> Click a vessel wall, or drag along it — a longer drag makes a bigger wound and builds a wider plug.</p>
+      <p><span>WATCH</span> The gold bloom is ADP. Bright platelets are activated; stacked ones are adhered. Flow is the remaining hydraulic conductance.</p>
+      <p><span>PLAY</span> <kbd>H</kbd> toggle heparin, <kbd>R</kbd> reset, <kbd>?</kbd> this sheet. The URL hash carries the seed, sliders and heparin — copy the link to replay the same drop.</p>
+    </div>
+    <div class="made">
+      <p><strong>Written in Blood.</strong> Simulation, collision hash, chemistry, clot and every test are Blood, compiled to WebAssembly. A thin WebGL2 host paints the cells from Blood's buffers. No server, no network, no accounts.</p>
+      <p class="fine">Single offline HTML · simplified model, not medicine · seed <span id="seed-label">—</span></p>
+    </div>
+  </div>
+</dialog>
+
+<div id="clipcursor" hidden aria-hidden="true"><i></i></div>
+
+<div id="titlecard" hidden aria-hidden="true">
+  <div class="tc-glow"></div>
+  <div class="tc-ring"></div>
+  <div class="tc-ring r2"></div>
+  <div class="tc-inner">
+    <svg class="tc-drop" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <radialGradient id="tcdrop" cx="36%" cy="28%" r="78%">
+          <stop offset="0" stop-color="#ffc1a1"/><stop offset=".4" stop-color="#e33a4c"/><stop offset="1" stop-color="#76102a"/>
+        </radialGradient>
+      </defs>
+      <path d="M24 3.5C24 3.5 8.5 22.5 8.5 32.5a15.5 15.5 0 0 0 31 0C39.5 22.5 24 3.5 24 3.5Z" fill="url(#tcdrop)"/>
+      <ellipse cx="20" cy="28" rx="4.6" ry="7.4" fill="#ffe0cc" opacity=".4" transform="rotate(22 20 28)"/>
+    </svg>
+    <p class="tc-kicker">A LIVING DROP OF BLOOD</p>
+    <h2 class="tc-title">Corpuscle<span>.</span></h2>
+    <p class="tc-lead">A living drop of blood, written in <em>Blood</em>.</p>
+    <div class="tc-rule"><i></i><b></b><i></i></div>
+    <p class="tc-foot">SINGLE HTML &nbsp;·&nbsp; OFFLINE &nbsp;·&nbsp; ZERO UNSAFE</p>
+  </div>
+</div>
+
+<div id="fatal" hidden>
+  <div>
+    <h2>Corpuscle needs WebGL 2</h2>
+    <p id="fatal-text">This browser could not create a WebGL 2 canvas. Try a recent desktop browser with hardware acceleration enabled.</p>
+  </div>
+</div>
+
+<script id="wasm-data" type="application/octet-stream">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AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</script>
+<script>(async () => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('gl');
+  const FIXED = 1 / 60;
+  const WARM_TICKS = 75;
+  const N_RBC = 1500, N_PLT = 300, N_WBC = 3;
+  const GRID_W = 96, GRID_H = 54;
+  const PLUG_BINS = 96, GEOM_N = 256, STATS_N = 16;
+  const HASH_BINS = 3600;
+  const DEFAULT_SEED = 0xC0A95C1E;
+
+  function fatal(message) {
+    const box = $('fatal');
+    if (box) {
+      box.hidden = false;
+      if (message) $('fatal-text').textContent = message;
+    }
+  }
+
+  // ── Source shaders ────────────────────────────────────────────────────────
+
+  const PASS_VS = `#version 300 es
+out vec2 vUv;
+void main() {
+  vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 4.0 - 1.0;
+  vUv = q * 0.5 + 0.5;
+  gl_Position = vec4(q, 0.0, 1.0);
+}`;
+
+  const BG_FS = `#version 300 es
+precision highp float;
+uniform vec2 uScreen;
+uniform float uScale;
+uniform sampler2D uGeom;
+uniform sampler2D uGrid;
+uniform float uFlowTime;
+uniform vec4 uPoke;
+out vec4 outColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
+  return s;
+}
+
+void main() {
+  vec2 frag = vec2(gl_FragCoord.x, uScreen.y - gl_FragCoord.y);
+  vec2 p = (frag - uScreen * 0.5) / uScale + vec2(96.0, 54.0);
+
+  // Vessel walls at this x (final walls + how much of each wall is clot).
+  vec4 geo = texture(uGeom, vec2(clamp(p.x / 192.0, 0.002, 0.998), 0.5));
+  float top = geo.r, bot = geo.g, occT = geo.b, occB = geo.a;
+  float topBase = top + occT, botBase = bot - occB;
+  float dEdge = min(p.y - top, bot - p.y);       // positive inside the open lumen
+  float baseEdge = min(p.y - topBase, botBase - p.y);
+
+  // ── Dark organic tissue around the vessel ─────────────────────────────────
+  float fib = fbm(p * vec2(0.085, 0.135) + vec2(3.1, 1.7));
+  float fib2 = fbm(vec2(p.x * 0.30 + fib * 0.9, p.y * 0.21 + 4.2));
+  float threads = smoothstep(0.50, 0.76, vnoise(vec2(p.x * 0.075 + fib2 * 1.9, p.y * 0.52 + 1.3)));
+  float wallDepth = max(-dEdge, 0.0);
+  vec3 wallCol = mix(vec3(0.070, 0.022, 0.044), vec3(0.016, 0.006, 0.019), smoothstep(0.0, 31.0, wallDepth) * 0.86);
+  wallCol += vec3(0.135, 0.032, 0.070) * pow(fib, 1.7) * 0.55;
+  wallCol += vec3(0.38, 0.085, 0.125) * threads * 0.17 * exp(-wallDepth * 0.075);
+  wallCol *= 0.84 + 0.22 * fib2;
+
+  // ── Aubergine plasma ──────────────────────────────────────────────────────
+  float lumeH = max(bot - top, 4.0);
+  float vc = clamp((p.y - (top + bot) * 0.5) / (lumeH * 0.5), -1.0, 1.0);
+  float centerGlow = smoothstep(0.0, 1.0, 1.0 - abs(vc));
+  float relEdge = max(dEdge, 0.0) / (lumeH * 0.5);
+  float inner = smoothstep(0.0, 0.42, relEdge);
+  float warp = fbm(vec2(p.x * 0.027 - uFlowTime * 0.050, p.y * 0.062 + 2.7));
+  float swirl = fbm(vec2(p.x * 0.052 - uFlowTime * 0.105 + warp * 0.8, p.y * 0.127 + warp * 0.72 + 1.3));
+  vec3 plasma = mix(vec3(0.050, 0.012, 0.112), vec3(0.118, 0.029, 0.212), smoothstep(0.0, 1.0, centerGlow) * 0.88);
+  plasma += vec3(0.235, 0.055, 0.325) * pow(swirl, 1.45) * 0.56 * (0.32 + 0.68 * centerGlow);
+  plasma *= mix(0.42, 1.0, inner);
+  plasma += vec3(0.40, 0.085, 0.30) * (1.0 - inner) * 0.072;
+
+  // Soft laminar streaks carried by the flow.
+  vec2 sq = vec2(p.x * 0.047 - uFlowTime * 0.165, p.y * 0.39);
+  float streakN = fbm(sq + vec2(fbm(sq * 0.72 + 1.1) * 1.35, 0.0));
+  float streak = smoothstep(0.51, 0.80, streakN) * centerGlow;
+  plasma += vec3(0.82, 0.28, 0.64) * streak * 0.12;
+  float fine = smoothstep(0.66, 0.90, fbm(vec2(p.x * 0.092 - uFlowTime * 0.32, p.y * 0.86) + 11.0)) * centerGlow;
+  plasma += vec3(0.88, 0.52, 0.84) * fine * 0.04;
+
+  float inL = smoothstep(-0.65, 0.65, dEdge);
+  vec3 col = mix(wallCol, plasma, inL);
+
+  // ── The growing haemostatic plug ──────────────────────────────────────────
+  float pt = 0.0, pb = 0.0;
+  if (occT > 0.01) {
+    pt = smoothstep(topBase - 0.32, topBase + 0.32, p.y) * (1.0 - smoothstep(top - 0.28, top + 0.42, p.y)) * smoothstep(0.01, 0.30, occT);
+  }
+  if (occB > 0.01) {
+    pb = smoothstep(bot - 0.42, bot + 0.28, p.y) * (1.0 - smoothstep(botBase - 0.32, botBase + 0.32, p.y)) * smoothstep(0.01, 0.30, occB);
+  }
+  float plugMask = clamp(max(pt, pb), 0.0, 1.0);
+  if (plugMask > 0.001) {
+    float cn = fbm(p * vec2(0.42, 0.58) + vec2(4.0, 1.0));
+    float lattice = smoothstep(0.55, 0.82, vnoise(vec2(p.x * 0.24 + cn * 2.2, p.y * 0.92 + 0.6)));
+    vec2 cellq = p * 1.02;
+    vec2 cf = fract(cellq) - 0.5;
+    float speck = smoothstep(0.34, 0.15, length(cf)) * smoothstep(0.35, 0.66, vnoise(cellq * 1.9 + 3.0));
+    vec3 clotCol = mix(vec3(0.17, 0.030, 0.050), vec3(0.43, 0.090, 0.072), cn);
+    clotCol += vec3(0.95, 0.40, 0.16) * lattice * 0.23;
+    clotCol += vec3(1.00, 0.68, 0.28) * speck * 0.33;
+    clotCol *= 0.80 + 0.34 * cn;
+    float surfaceEdge = exp(-abs(p.y - top) * 3.0) * smoothstep(0.0, 0.25, occT) + exp(-abs(p.y - bot) * 3.0) * smoothstep(0.0, 0.25, occB);
+    clotCol += vec3(1.0, 0.42, 0.30) * surfaceEdge * 0.38;
+    col = mix(col, clotCol, plugMask);
+  }
+
+  // ── Endothelium rim and warm inner glow ───────────────────────────────────
+  float rim = exp(-abs(dEdge) * 2.5);
+  col += vec3(1.0, 0.44, 0.50) * rim * 0.36;
+  col += vec3(0.55, 0.16, 0.30) * exp(-max(dEdge, 0.0) * 0.42) * smoothstep(-2.0, 1.0, dEdge) * 0.10;
+
+  // ── Chemistry: ADP bloom and injury ember ─────────────────────────────────
+  vec2 guv = vec2(clamp(p.x / 192.0, 0.002, 0.998), clamp(p.y / 108.0, 0.002, 0.998));
+  vec4 gt = texture(uGrid, guv);
+  float adpC = gt.r;
+  float injC = max(gt.g, gt.b);
+  float sig = smoothstep(0.014, 0.34, adpC * 1.35);
+  float sigNoise = 0.70 + 0.30 * vnoise(vec2(p.x * 0.33 - uFlowTime * 0.08, p.y * 0.40 + 1.7));
+  float nearWall = exp(-max(dEdge, 0.0) * 0.060) * smoothstep(-24.0, -1.0, dEdge);
+  col += vec3(1.0, 0.585, 0.175) * sig * (0.11 + 0.42 * nearWall) * sigNoise;
+  col += vec3(1.0, 0.82, 0.48) * pow(sig, 2.4) * 0.10 * nearWall;
+  col += vec3(1.0, 0.33, 0.17) * injC * exp(-abs(baseEdge) * 0.36) * 0.44;
+
+  // ── Poke ripple (a short-lived gold ring at the wound) ────────────────────
+  if (uPoke.z >= 0.0 && uPoke.z <= 1.2) {
+    float age = clamp(uPoke.z, 0.0, 1.0);
+    float rr = length(p - uPoke.xy);
+    float waveR = uPoke.w * (0.25 + age * 1.95);
+    float ring = smoothstep(0.42, 0.0, abs(rr - waveR)) * (1.0 - age);
+    float flash = exp(-rr * rr / max(4.0, uPoke.w * uPoke.w * 0.6)) * max(0.0, 1.0 - age * 1.7);
+    col += vec3(1.0, 0.68, 0.28) * ring * 0.88;
+    col += vec3(1.0, 0.40, 0.26) * flash * 0.38;
+  }
+
+  // ── Lens vignette and a little film grain ─────────────────────────────────
+  vec2 uv = frag / uScreen;
+  float vr = clamp(length((uv - 0.5) * vec2(1.04, 0.92)) * 1.27, 0.0, 1.0);
+  float vig = 1.0 - 0.52 * pow(vr, 1.8);
+  col *= vig;
+  col += (hash21(frag + 19.19) - 0.5) * 0.016;
+  outColor = vec4(max(col, 0.0), 1.0);
+}`;
+
+  const CELL_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aPos;
+layout(location=1) in vec4 aPose;
+uniform vec2 uScreen;
+uniform float uScale;
+uniform float uRadius;
+uniform float uBox;
+uniform float uMode;
+out vec2 vP;
+out vec4 vPose;
+flat out float vMode;
+void main() {
+  float qx = (gl_VertexID == 1 || gl_VertexID == 4 || gl_VertexID == 5) ? 1.0 : -1.0;
+  float qy = (gl_VertexID >= 2) ? 1.0 : -1.0;
+  vec2 q = vec2(qx, qy);
+  vec2 world = aPos + q * uRadius * uBox;
+  vec2 ndc = vec2((world.x - 96.0) * uScale * 2.0 / uScreen.x, -(world.y - 54.0) * uScale * 2.0 / uScreen.y);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  vP = q * uBox;
+  vPose = aPose;
+  vMode = uMode;
+}`;
+
+  const CELL_FS = `#version 300 es
+precision highp float;
+in vec2 vP;
+in vec4 vPose;
+flat in float vMode;
+out vec4 outColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+
+vec4 redCell(vec2 p, vec4 pose) {
+  float angle = pose.x, tumble = pose.y, stretch = clamp(pose.z, 0.0, 0.6), shade = fract(pose.w);
+  float ca = cos(angle), sa = sin(angle);
+  vec2 q = vec2(ca * p.x + sa * p.y, -sa * p.x + ca * p.y);
+  q.x /= (1.0 + stretch * 0.95);
+  q.y /= (1.0 + stretch * 0.18);
+  float face = abs(cos(tumble));
+  float asp = mix(0.34, 1.0, smoothstep(0.0, 0.9, face));
+  q.y /= asp;
+  float r = length(q);
+  float aa = 1.0 - smoothstep(0.885, 1.0, r);
+
+  float h = sqrt(max(1.0 - r * r, 0.0));
+  float dimple = face * exp(-r * r / 0.20);
+  float bulge = clamp(1.0 / max(h, 0.28) - 2.55 * dimple, -2.35, 2.35);
+  vec3 n = normalize(vec3(q.x * bulge, q.y * bulge, 1.0));
+  vec3 L = normalize(vec3(-0.48, -0.55, 0.74));
+  float diff = max(dot(n, L), 0.0);
+  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 34.0);
+  float rim = smoothstep(0.78, 1.0, r);
+
+  vec3 deep = vec3(0.37, 0.025, 0.060);
+  vec3 mid = vec3(0.78, 0.072, 0.102);
+  vec3 bright = vec3(1.05, 0.27, 0.175);
+  vec3 col = mix(deep, mid, smoothstep(0.06, 0.72, diff));
+  col = mix(col, bright, smoothstep(0.54, 1.0, diff) * 0.55);
+  col += vec3(1.0, 0.74, 0.60) * spec * 0.92;
+  col *= 1.0 - 0.23 * dimple;
+  col += vec3(0.62, 0.050, 0.055) * rim * 0.38;
+  col *= 0.86 + 0.26 * shade;
+
+  float shA = (1.0 - smoothstep(0.58, 1.36, length(p - vec2(0.24, 0.29)))) * 0.36;
+  vec3 shC = vec3(0.015, 0.002, 0.014);
+  vec3 rgb = col * aa + shC * shA * (1.0 - aa);
+  return vec4(rgb, aa + shA * (1.0 - aa));
+}
+
+vec4 platelet(vec2 p, vec4 pose) {
+  float angle = pose.x, phase = pose.y, state = pose.z, act = clamp(pose.w, 0.0, 1.0);
+  float ca = cos(angle), sa = sin(angle);
+  vec2 q = vec2(ca * p.x + sa * p.y, -sa * p.x + ca * p.y);
+  float l = length(q);
+  float a = atan(q.y, q.x);
+  float shape = 0.62 + 0.09 * sin(a * 3.0 + phase * 1.9) + 0.055 * sin(a * 5.0 - phase * 1.3);
+  float edge = mix(0.58, 0.86, smoothstep(0.0, 0.9, act)) * shape;
+  float aa = 1.0 - smoothstep(edge - 0.12, edge + 0.02, l);
+  float rn = clamp(l / max(edge, 0.01), 0.0, 1.0);
+  vec2 nq = q / max(edge, 0.01);
+  float h = sqrt(max(1.0 - rn * rn, 0.0));
+  vec3 n = normalize(vec3(nq.x * 0.82, nq.y * 0.82, 0.40 + h * 0.60));
+  vec3 L = normalize(vec3(-0.48, -0.55, 0.74));
+  float diff = max(dot(n, L), 0.0);
+  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 26.0);
+
+  vec3 restCol = mix(vec3(0.36, 0.20, 0.075), vec3(0.83, 0.56, 0.24), smoothstep(0.0, 0.9, diff));
+  restCol += vec3(1.0, 0.82, 0.55) * spec * 0.55;
+  vec3 glowCol = mix(vec3(0.94, 0.47, 0.16), vec3(1.12, 0.84, 0.40), smoothstep(0.12, 0.9, diff));
+  glowCol += vec3(1.0, 0.92, 0.70) * spec * 1.25;
+  vec3 col = mix(restCol, glowCol, act);
+  col *= 0.87 + 0.22 * hash21(floor(q * 5.0) + floor(phase * 3.0));
+
+  float halo = exp(-l * l * 0.82) * act * 0.46;
+  float spark = exp(-l * l * 7.5) * act * 0.30;
+  float shA = (1.0 - smoothstep(0.50, 1.45, length(p - vec2(0.24, 0.28)))) * 0.18;
+  vec3 shC = vec3(0.015, 0.002, 0.012);
+  vec3 glow = vec3(1.05, 0.68, 0.24) * halo + vec3(1.0, 0.90, 0.62) * spark;
+  float rgbA = aa + shA * (1.0 - aa);
+  vec3 rgb = col * aa + shC * shA * (1.0 - aa) + glow;
+  return vec4(rgb, clamp(rgbA, 0.0, 1.0));
+}
+
+vec4 whiteCell(vec2 p, vec4 pose) {
+  float phase = pose.y;
+  float wob = 0.026 * sin(phase * 1.4 + p.y * 1.8);
+  vec2 q = vec2(p.x / (1.0 + wob), p.y / (1.0 - wob));
+  float r = length(q);
+  float body = 1.0 - smoothstep(0.86, 1.0, r);
+  float rc = min(r, 1.0);
+  float h = sqrt(max(1.0 - rc * rc, 0.0));
+  vec3 n = normalize(vec3(q.x * 0.90, q.y * 0.90, 0.45 + h * 0.65));
+  vec3 L = normalize(vec3(-0.48, -0.55, 0.74));
+  float diff = max(dot(n, L), 0.0);
+  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 30.0);
+  vec3 col = mix(vec3(0.29, 0.22, 0.50), vec3(0.78, 0.71, 0.93), smoothstep(0.05, 0.9, diff));
+  col += vec3(0.95, 0.90, 1.0) * spec * 0.45;
+  col += vec3(0.86, 0.72, 1.0) * smoothstep(0.34, 0.80, r) * (1.0 - smoothstep(0.86, 0.99, r)) * 0.22;
+
+  float pa = phase * 0.45, ca = cos(pa), sa = sin(pa);
+  vec2 nq = vec2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y);
+  float nuc = 0.0;
+  nuc = max(nuc, 1.0 - smoothstep(0.14, 0.34, length(nq - vec2(-0.26, 0.10))));
+  nuc = max(nuc, 1.0 - smoothstep(0.12, 0.31, length(nq - vec2(0.14, -0.18))));
+  nuc = max(nuc, 1.0 - smoothstep(0.10, 0.25, length(nq - vec2(0.30, 0.22))));
+  nuc = max(nuc, 1.0 - smoothstep(0.08, 0.19, length(nq - vec2(-0.03, 0.30))));
+  float nucShade = clamp(0.38 + 0.42 * diff + 0.20 * h, 0.0, 1.0);
+  vec3 nucCol = mix(vec3(0.20, 0.11, 0.42), vec3(0.52, 0.36, 0.82), nucShade);
+  col = mix(col, nucCol, nuc * 0.74);
+
+  float gran = smoothstep(0.66, 0.90, hash21(floor(q * 11.0) + floor(phase * 2.0)));
+  col += vec3(0.75, 0.65, 1.0) * gran * 0.13 * (1.0 - nuc);
+
+  float halo = exp(-r * r * 1.3) * 0.075;
+  float shA = (1.0 - smoothstep(0.62, 1.38, length(p - vec2(0.20, 0.24)))) * 0.36;
+  vec3 shC = vec3(0.012, 0.002, 0.014);
+  vec3 rgb = col * body + shC * shA * (1.0 - body) + vec3(0.70, 0.60, 0.95) * halo * body;
+  return vec4(rgb, body + shA * (1.0 - body));
+}
+
+void main() {
+  if (vMode < 0.5) outColor = redCell(vP, vPose);
+  else if (vMode < 1.5) outColor = platelet(vP, vPose);
+  else outColor = whiteCell(vP, vPose);
+}`;
+
+  // Additive gold bloom drawn over the cells so the diffusing ADP cloud reads even where
+  // red cells are packed tightly around the wound.
+  const SIGNAL_FS = `#version 300 es
+precision highp float;
+uniform vec2 uScreen;
+uniform float uScale;
+uniform sampler2D uGrid;
+uniform sampler2D uGeom;
+uniform float uFlowTime;
+out vec4 outColor;
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 3; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(13.1, 7.2); a *= 0.5; } return s; }
+void main() {
+  vec2 frag = vec2(gl_FragCoord.x, uScreen.y - gl_FragCoord.y);
+  vec2 p = (frag - uScreen * 0.5) / uScale + vec2(96.0, 54.0);
+  vec2 guv = vec2(clamp(p.x / 192.0, 0.002, 0.998), clamp(p.y / 108.0, 0.002, 0.998));
+  vec4 gt = texture(uGrid, guv);
+  vec4 geo = texture(uGeom, vec2(guv.x, 0.5));
+  float top = geo.r, bot = geo.g;
+  float dEdge = min(p.y - top, bot - p.y);
+  float nearMask = smoothstep(-13.0, -1.0, dEdge);
+  float adp = gt.r * 1.35;
+  float sig = smoothstep(0.012, 0.33, adp);
+  float smoke = 0.55 + 0.45 * fbm(vec2(p.x * 0.24 - uFlowTime * 0.11, p.y * 0.29 + fbm(p * 0.09 + 2.0) * 1.3));
+  vec3 c = vec3(1.0, 0.60, 0.21) * sig * smoke * 0.34 * nearMask;
+  float inj = max(gt.g, gt.b);
+  c += vec3(1.0, 0.35, 0.18) * smoothstep(0.03, 0.55, inj) * exp(-abs(dEdge) * 0.75) * 0.24;
+  outColor = vec4(c, 0.0);
+}`;
+
+  const BRIGHT_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform float uThresh;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb;
+  float l = max(c.r, max(c.g, c.b));
+  float k = smoothstep(uThresh, uThresh + 0.38, l);
+  outColor = vec4(c * k, 1.0);
+}`;
+
+  const BLUR_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb * 0.227027;
+  c += (texture(uTex, vUv + uDir * 1.384615).rgb + texture(uTex, vUv - uDir * 1.384615).rgb) * 0.316216;
+  c += (texture(uTex, vUv + uDir * 3.230769).rgb + texture(uTex, vUv - uDir * 3.230769).rgb) * 0.070270;
+  outColor = vec4(c, 1.0);
+}`;
+
+  const COMP_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uBloomStrength;
+in vec2 vUv;
+out vec4 outColor;
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 345.45));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+void main() {
+  vec3 scene = texture(uScene, vUv).rgb;
+  vec3 bloom = texture(uBloom, vUv).rgb;
+  vec3 col = scene + bloom * uBloomStrength;
+  col = max(col, 0.0);
+  col = col / (1.0 + 0.20 * max(col - 0.74, 0.0));
+  col = clamp(col, 0.0, 1.0);
+  col += (hash21(gl_FragCoord.xy + 3.7) - 0.5) / 255.0;
+  outColor = vec4(col, 1.0);
+}`;
+
+  // ── DOM / UI state ────────────────────────────────────────────────────────
+
+  const ui = {
+    hint: $('hint'), milestone: $('milestone'), toast: $('toast'), about: $('about'),
+    status: $('status'), statusText: $('status-text'),
+    clotPct: $('clot-pct'), clotBar: $('clot-bar'), flowPct: $('flow-pct'), flowBar: $('flow-bar'),
+    nRbc: $('n-rbc'), nPlt: $('n-plt'), nWbc: $('n-wbc'),
+    seedLabel: $('seed-label'),
+    flow: $('flow'), injury: $('injury'), hep: $('hep'),
+    flowVal: $('flow-val'), injuryVal: $('injury-val'), hepVal: $('hep-val'),
+  };
+  const STATUS = ['FLOWING', 'INJURED', 'CLOTTING', 'SEALED'];
+
+  function clamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
+  function fmtInt(n) { return Math.round(n).toLocaleString('en-US'); }
+
+  // Load shared parameters from the hash. Everything has a deterministic default.
+  function readHash() {
+    const q = new URLSearchParams(location.hash.replace(/^#/, ''));
+    let seed = DEFAULT_SEED >>> 0;
+    if (q.has('seed')) {
+      const raw = q.get('seed').trim();
+      const n = Number(raw);
+      if (Number.isFinite(n)) seed = (Math.floor(n) >>> 0);
+    }
+    let sp = 1.0, ir = 5.0, hp = 0;
+    if (q.has('speed')) { const n = Number(q.get('speed')); if (Number.isFinite(n)) sp = clamp(n, 0.35, 1.8); }
+    if (q.has('injury')) { const n = Number(q.get('injury')); if (Number.isFinite(n)) ir = clamp(n, 3, 12); }
+    if (q.has('hep')) hp = (q.get('hep') === '1' || q.get('hep') === 'on' || q.get('hep') === 'true') ? 1 : 0;
+    return { seed, sp, ir, hp };
+  }
+  const initial = readHash();
+  let seed = initial.seed >>> 0;
+  let speedValue = initial.sp;
+  let injuryRadius = initial.ir;
+  let hepValue = initial.hp;
+
+  function writeHashString() {
+    const p = new URLSearchParams();
+    p.set('seed', String(seed));
+    p.set('speed', String(speedValue));
+    p.set('injury', String(injuryRadius));
+    p.set('hep', hepValue ? '1' : '0');
+    return p.toString();
+  }
+  function syncHash() {
+    try { history.replaceState(null, '', '#' + writeHashString()); } catch (_) { /* file:// or sandboxed */ }
+    ui.seedLabel.textContent = '0x' + seed.toString(16).toUpperCase().padStart(8, '0');
+  }
+
+  function paintRange(input) {
+    const lo = Number(input.min), hi = Number(input.max), v = Number(input.value);
+    const pct = clamp((v - lo) / (hi - lo), 0, 1) * 100;
+    input.style.setProperty('--val', pct + '%');
+  }
+  function syncControlLabels() {
+    ui.flow.value = String(speedValue);
+    ui.injury.value = String(injuryRadius);
+    ui.hep.value = String(hepValue);
+    ui.flowVal.textContent = Number(speedValue).toFixed(2) + '×';
+    ui.injuryVal.textContent = Number(injuryRadius).toFixed(1);
+    ui.hepVal.textContent = hepValue ? 'ON' : 'OFF';
+    ui.hep.setAttribute('aria-valuetext', hepValue ? 'On — slows clotting' : 'Off');
+    paintRange(ui.flow); paintRange(ui.injury); paintRange(ui.hep);
+  }
+
+  let toastTimer = 0;
+  function toast(msg, ms) {
+    ui.toast.textContent = msg;
+    ui.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => ui.toast.classList.remove('show'), ms || 1800);
+  }
+
+  // ── WebGL setup ───────────────────────────────────────────────────────────
+
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: 'high-performance' });
+  if (!gl) throw new Error('This browser could not create a WebGL 2 context. Try a recent desktop browser with hardware acceleration enabled.');
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh) || 'shader compile error';
+      gl.deleteShader(sh);
+      throw new Error('Shader failure: ' + log);
+    }
+    return sh;
+  }
+  function makeProgram(vsSrc, fsSrc) {
+    const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    const p = gl.createProgram();
+    gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link failure: ' + (gl.getProgramInfoLog(p) || 'unknown'));
+    const uniforms = {};
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(p, i);
+      if (!info) continue;
+      const name = info.name.replace(/\[0\]$/, '');
+      uniforms[name] = gl.getUniformLocation(p, name);
+    }
+    return { program: p, uniforms };
+  }
+
+  const pBg = makeProgram(PASS_VS, BG_FS);
+  const pCell = makeProgram(CELL_VS, CELL_FS);
+  const pSignal = makeProgram(PASS_VS, SIGNAL_FS);
+  const pBright = makeProgram(PASS_VS, BRIGHT_FS);
+  const pBlur = makeProgram(PASS_VS, BLUR_FS);
+  const pComp = makeProgram(PASS_VS, COMP_FS);
+
+  const emptyVAO = gl.createVertexArray();
+  const cellVAO = gl.createVertexArray();
+  const cellVBO = gl.createBuffer();
+  gl.bindVertexArray(cellVAO);
+  gl.bindBuffer(gl.ARRAY_BUFFER, cellVBO);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 32, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+  gl.vertexAttribDivisor(1, 1);
+  gl.bindVertexArray(null);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+  // Pick a float render target if this WebGL2 implementation can render to RGBA16F.
+  const canHalfFloat = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  let targetFormat = canHalfFloat
+    ? { internal: gl.RGBA16F, type: gl.HALF_FLOAT, hdr: true }
+    : { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, hdr: false };
+  let hdrEnabled = false;
+
+  function makeTexture(internal, format, type, w, h, filter) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+  function makeRT(w, h) {
+    const tex = makeTexture(targetFormat.internal, gl.RGBA, targetFormat.type, w, h, gl.LINEAR);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex, fbo, w, h, ok };
+  }
+  // Probe RGBA16F renderability and fall back cleanly if the driver refuses it.
+  if (targetFormat.hdr) {
+    const test = makeRT(4, 4);
+    hdrEnabled = test.ok;
+    gl.deleteFramebuffer(test.fbo); gl.deleteTexture(test.tex);
+    if (!test.ok) targetFormat = { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, hdr: false };
+  }
+
+  // Vessel geometry texture (256 x 1) and chemistry grid (96 x 54).
+  const geomTex = makeTexture(gl.RGBA16F, gl.RGBA, gl.FLOAT, GEOM_N, 1, gl.LINEAR);
+  const gridBytes = new Uint8Array(GRID_W * GRID_H * 4);
+  const gridTex = makeTexture(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, GRID_W, GRID_H, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+  let sceneRT = null, bloomRT1 = null, bloomRT2 = null;
+  let cw = 0, ch = 0, bw = 0, bh = 0;
+
+  function disposeRT(t) { if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); } }
+  function recreateTargets() {
+    disposeRT(sceneRT); disposeRT(bloomRT1); disposeRT(bloomRT2);
+    sceneRT = makeRT(cw, ch);
+    bw = Math.max(1, cw >> 2); bh = Math.max(1, ch >> 2);
+    bloomRT1 = makeRT(bw, bh);
+    bloomRT2 = makeRT(bw, bh);
+    if (!sceneRT.ok || !bloomRT1.ok || !bloomRT2.ok) throw new Error('WebGL could not create a render target on this device.');
+  }
+
+  function ensureCanvasSize() {
+    const scaleCap = Math.min(window.devicePixelRatio || 1, 1.5, 2560 / Math.max(window.innerWidth, 1));
+    const dpr = Math.max(0.6, scaleCap);
+    const nw = Math.max(1, Math.round(window.innerWidth * dpr));
+    const nh = Math.max(1, Math.round(window.innerHeight * dpr));
+    if (nw === cw && nh === ch && sceneRT) return;
+    cw = nw; ch = nh;
+    canvas.width = cw; canvas.height = ch;
+    recreateTargets();
+  }
+
+  // ── Blood WebAssembly core ────────────────────────────────────────────────
+
+  async function loadWasm() {
+    const data = $('wasm-data').textContent.trim();
+    const raw = atob(data);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const W = instance.exports;
+    if (W.__wasm_call_ctors) W.__wasm_call_ctors();
+    return W;
+  }
+  const W = await loadWasm();
+  if (!W.corpuscle_init || !W.corpuscle_step || !W.corpuscle_injure || !W.blood_alloc) throw new Error('The Blood WebAssembly module is missing a required export.');
+
+  function allocFloats(n) {
+    const ptr = W.blood_alloc(n * 4, 16) >>> 0;
+    if (!ptr) throw new Error('WebAssembly allocation failed');
+    return { ptr, n };
+  }
+  const NB = {
+    rbc: allocFloats(N_RBC * 8),
+    plt: allocFloats(N_PLT * 8),
+    wbc: allocFloats(N_WBC * 8),
+    grid: allocFloats(GRID_W * GRID_H * 4),
+    plug: allocFloats(PLUG_BINS * 4),
+    geom: allocFloats(GEOM_N * 4),
+    stats: allocFloats(STATS_N),
+    scratch: allocFloats(HASH_BINS + N_RBC),
+  };
+  const V = {};
+  function bindViews() {
+    const buf = W.memory.buffer;
+    V.rbc = new Float32Array(buf, NB.rbc.ptr, NB.rbc.n);
+    V.plt = new Float32Array(buf, NB.plt.ptr, NB.plt.n);
+    V.wbc = new Float32Array(buf, NB.wbc.ptr, NB.wbc.n);
+    V.grid = new Float32Array(buf, NB.grid.ptr, NB.grid.n);
+    V.plug = new Float32Array(buf, NB.plug.ptr, NB.plug.n);
+    V.geom = new Float32Array(buf, NB.geom.ptr, NB.geom.n);
+    V.stats = new Float32Array(buf, NB.stats.ptr, NB.stats.n);
+    V.scratch = new Uint32Array(buf, NB.scratch.ptr, NB.scratch.n);
+  }
+  bindViews();
+  const SL = (name) => [NB[name].ptr, NB[name].n];
+
+  function callInit(seedValue) {
+    W.corpuscle_init(seedValue >>> 0, ...SL('rbc'), ...SL('plt'), ...SL('wbc'), ...SL('grid'), ...SL('plug'), ...SL('geom'), ...SL('stats'));
+  }
+  function callStep(step, sp, hp) {
+    W.corpuscle_step(seed >>> 0, step >>> 0, sp, hp, ...SL('scratch'), ...SL('rbc'), ...SL('plt'), ...SL('wbc'), ...SL('grid'), ...SL('plug'), ...SL('geom'), ...SL('stats'));
+  }
+  function callInjure(x, r, side) {
+    return W.corpuscle_injure(x, r, side >>> 0, ...SL('grid'), ...SL('plug'), ...SL('stats'));
+  }
+
+  // ── Simulation scheduling ────────────────────────────────────────────────
+
+  let paused = false;
+  let stepCount = 0;
+  let acc = 0;
+  let flowTime = 0;
+  let prevPhase = -1;
+  // Virtual clock for frame-by-frame launch-clip capture; null during normal real-time use.
+  let captureNow = null;
+  function clockNow() { return captureNow === null ? performance.now() : captureNow; }
+
+  function runSimStep(sp, hp) {
+    const s = sp === undefined ? speedValue : sp;
+    const h = hp === undefined ? hepValue : hp;
+    callStep(stepCount, s, h);
+    stepCount += 1;
+    // Visual flow streaks advance with the simulated hydraulic conductance, not wall time.
+    const fl = clamp(V.stats[1], 0, 1);
+    flowTime += FIXED * (0.20 + 0.80 * fl * s);
+  }
+
+  let hintUntil = 0;
+  let milestoneOutAt = 0, milestoneHideAt = 0;
+
+  function hideMilestone() {
+    ui.milestone.hidden = true;
+    ui.milestone.classList.remove('out');
+  }
+  function showMilestone(now) {
+    ui.milestone.hidden = false;
+    ui.milestone.classList.remove('out');
+    void ui.milestone.offsetWidth;
+    milestoneOutAt = now + 5200;
+    milestoneHideAt = now + 6150;
+  }
+
+  function updateCounts() {
+    ui.nRbc.textContent = fmtInt(V.stats[3] || N_RBC);
+    ui.nPlt.textContent = fmtInt(V.stats[4] || N_PLT);
+    ui.nWbc.textContent = fmtInt(V.stats[5] || N_WBC);
+  }
+
+  function resetWorld(nextSeed, now) {
+    if (nextSeed !== undefined) seed = nextSeed >>> 0;
+    drag = null;
+    callInit(seed);
+    stepCount = 0; acc = 0; flowTime = 0;
+    prevPhase = -1;
+    hideMilestone();
+    pokeStart = -1;
+    for (let i = 0; i < WARM_TICKS; i++) runSimStep(1.0, 0);
+    prevPhase = clamp(Math.round(V.stats[2]), 0, 3);
+    ui.hint.classList.remove('gone');
+    hintUntil = now + 9000;
+    updateCounts();
+    syncHash();
+    updateHud(now);
+  }
+
+  // ── Input: poke and drag the vessel wall ──────────────────────────────────
+
+  function geomAt(x) {
+    const G = V.geom;
+    const f = clamp(x / 0.75 - 0.5, 0, 255);
+    const i0 = Math.floor(f), i1 = Math.min(255, i0 + 1), t = f - i0;
+    const a = i0 * 4, b = i1 * 4;
+    return [G[a] + (G[b] - G[a]) * t, G[a + 1] + (G[b + 1] - G[a + 1]) * t];
+  }
+  function worldFromClient(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    const sc = r.width / 192;
+    return {
+      x: (clientX - r.left) / sc,
+      y: 54 + (clientY - r.top - r.height * 0.5) / sc,
+    };
+  }
+  function classifyPoke(w) {
+    if (w.x < 5 || w.x > 187) return null;
+    const g = geomAt(clamp(w.x, 0, 192));
+    const top = g[0], bot = g[1];
+    const inTop = w.y >= top - 14.5 && w.y <= top + 9.2;
+    const inBot = w.y >= bot - 9.2 && w.y <= bot + 14.5;
+    if (!inTop && !inBot) return null;
+    if (inTop && inBot) return w.y <= (top + bot) * 0.5 ? 0 : 1;
+    return inTop ? 0 : 1;
+  }
+
+  let pokeStart = -1, pokeX = 0, pokeY = 0, pokeR = 5;
+  let drag = null;
+
+  function applyInjury(wx, side, radius, now, silent) {
+    const x = clamp(wx, 6, 186);
+    const r = clamp(radius, 2.2, 17);
+    callInjure(x, r, side);
+    if (!silent) {
+      const g = geomAt(x);
+      pokeX = x; pokeY = side === 0 ? g[0] : g[1]; pokeR = r; pokeStart = now;
+    }
+    ui.hint.classList.add('gone');
+    hintUntil = 0;
+  }
+
+  function onPointerMove(e) {
+    const w = worldFromClient(e.clientX, e.clientY);
+    if (!drag) {
+      canvas.classList.toggle('hot', classifyPoke(w) !== null);
+      return;
+    }
+    if (e.pointerId !== drag.id) return;
+    const side = drag.side;
+    const moved = Math.abs(w.x - drag.startX);
+    const grow = clamp(moved / 26, 0, 1) * 0.95;
+    const rNow = Math.min(17, injuryRadius * (1 + grow));
+    const ex = clamp(w.x, 6, 186);
+    const now = clockNow();
+    if (ex - drag.lastApplyX > 0.55 || Math.abs(ex - drag.lastApplyX) > 0.55 || rNow - drag.lastRadius > 0.22) {
+      applyInjury(ex, side, rNow, now, false);
+      drag.points.push({ x: ex, r: rNow });
+      if (drag.points.length > 70) drag.points.shift();
+      drag.lastApplyX = ex;
+      drag.lastRadius = rNow;
+    }
+  }
+  function endDrag(e, canceled) {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const d = drag;
+    drag = null;
+    if (!canceled) {
+      // Re-stamp the whole dragged segment at the final (larger) radius so the wound grows evenly.
+      const pts = d.points;
+      if (pts.length > 1) {
+        const last = pts[pts.length - 1];
+        const finalR = last.r;
+        const a = d.startX, b = last.x;
+        const span = Math.abs(b - a);
+        if (span > 2) {
+          const n = Math.min(28, Math.ceil(span / Math.max(2.4, finalR * 0.45)));
+          for (let k = 0; k <= n; k++) {
+            const x = a + (b - a) * (k / n);
+            applyInjury(x, d.side, finalR, clockNow(), true);
+          }
+          applyInjury(b, d.side, finalR, clockNow(), false);
+        }
+      }
+    }
+    if (canvas.releasePointerCapture && d.id !== undefined) {
+      try { canvas.releasePointerCapture(d.id); } catch (_) { /* pointer already released */ }
+    }
+  }
+  function onPointerDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (drag) return;
+    const w = worldFromClient(e.clientX, e.clientY);
+    const side = classifyPoke(w);
+    if (side === null) {
+      toast('POKE CLOSER TO THE VESSEL WALL', 1400);
+      return;
+    }
+    e.preventDefault();
+    if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (_) { } }
+    const x0 = clamp(w.x, 6, 186);
+    const now = clockNow();
+    drag = { id: e.pointerId, side, startX: x0, lastApplyX: x0, lastRadius: injuryRadius, points: [{ x: x0, r: injuryRadius }] };
+    applyInjury(x0, side, injuryRadius, now, false);
+  }
+  // A small ring drawn over the page so screen recordings made without an OS pointer can still
+  // show where the poke happened. It is hidden for ordinary visitors.
+  const clipCursor = $('clipcursor');
+  let clipCursorOn = false;
+  window.addEventListener('pointermove', (e) => {
+    if (!clipCursorOn) return;
+    clipCursor.style.left = e.clientX + 'px';
+    clipCursor.style.top = e.clientY + 'px';
+    const w = worldFromClient(e.clientX, e.clientY);
+    clipCursor.classList.toggle('hot', classifyPoke(w) !== null);
+  }, { passive: true });
+  window.addEventListener('pointerdown', (e) => {
+    if (!clipCursorOn) return;
+    clipCursor.style.left = e.clientX + 'px';
+    clipCursor.style.top = e.clientY + 'px';
+    clipCursor.classList.add('down');
+  }, { passive: true });
+  window.addEventListener('pointerup', () => { if (clipCursorOn) clipCursor.classList.remove('down'); }, { passive: true });
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', (e) => endDrag(e, false));
+  canvas.addEventListener('pointercancel', (e) => endDrag(e, true));
+  canvas.addEventListener('pointerleave', () => { if (!drag) canvas.classList.remove('hot'); });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ── Controls, sheet, share, keyboard ─────────────────────────────────────
+
+  function setFlow(v) { speedValue = clamp(Number(v), 0.35, 1.8); syncControlLabels(); syncHash(); }
+  function setInjury(v) { injuryRadius = clamp(Number(v), 3, 12); syncControlLabels(); syncHash(); }
+  function setHep(v, announce) {
+    hepValue = v ? 1 : 0;
+    syncControlLabels(); syncHash();
+    if (announce) toast(hepValue ? 'HEPARIN ON · CLOTTING SLOWED' : 'HEPARIN OFF', 1700);
+  }
+  ui.flow.addEventListener('input', () => setFlow(ui.flow.value));
+  ui.injury.addEventListener('input', () => setInjury(ui.injury.value));
+  ui.hep.addEventListener('input', () => setHep(Number(ui.hep.value) >= 0.5, true));
+  $('reset').addEventListener('click', () => {
+    resetWorld(seed, performance.now());
+    toast('DROP RESET · SEED 0x' + seed.toString(16).toUpperCase().padStart(8, '0'), 1500);
+  });
+  $('share').addEventListener('click', async () => {
+    const url = location.href.split('#')[0] + '#' + writeHashString();
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(url); ok = true; }
+    } catch (_) { ok = false; }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove();
+      } catch (_) { ok = false; }
+    }
+    if (ok) toast('LINK COPIED · THIS DROP REPLAYS', 1900);
+    else { window.prompt('Copy this link to replay the drop:', url); }
+  });
+  function openAbout() {
+    if (!ui.about.open) {
+      syncHash();
+      ui.about.showModal();
+    }
+  }
+  $('info-btn').addEventListener('click', openAbout);
+  $('close-about').addEventListener('click', () => ui.about.close());
+  ui.about.addEventListener('click', (e) => { if (e.target === ui.about) ui.about.close(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (ui.about.open) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (e.key === '?') { e.preventDefault(); openAbout(); }
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') { e.preventDefault(); resetWorld(seed, performance.now()); toast('DROP RESET', 1100); }
+    else if (e.key === 'h' || e.key === 'H') { e.preventDefault(); setHep(!hepValue, true); }
+    else if (e.key === '?' || e.key === 'i' || e.key === 'I') { e.preventDefault(); openAbout(); }
+  });
+
+  // ── HUD ───────────────────────────────────────────────────────────────────
+
+  function updateHud(now) {
+    const phase = clamp(Math.round(V.stats[2]), 0, 3);
+    const clotRaw = clamp(V.stats[0], 0, 1);
+    const flow = clamp(V.stats[1], 0, 1);
+    const clotShown = phase === 3 ? 1 : clotRaw;
+    const clotPct = Math.round(clotShown * 100);
+    const flowPct = Math.round(flow * 100);
+
+    if (phase !== prevPhase) {
+      if (phase === 3) showMilestone(now);
+      else if (!ui.milestone.hidden) hideMilestone();
+      prevPhase = phase;
+    }
+    ui.status.dataset.phase = String(phase);
+    ui.statusText.textContent = STATUS[phase];
+    ui.clotPct.textContent = clotPct + '%';
+    ui.clotBar.style.width = (clotPct) + '%';
+    ui.flowPct.textContent = flowPct + '%';
+    ui.flowBar.style.width = (flowPct) + '%';
+
+    if (!ui.milestone.hidden) {
+      if (!ui.milestone.classList.contains('out') && now >= milestoneOutAt) ui.milestone.classList.add('out');
+      if (now >= milestoneHideAt) hideMilestone();
+    }
+    if (!ui.hint.classList.contains('gone') && hintUntil > 0 && now >= hintUntil) ui.hint.classList.add('gone');
+  }
+
+  // ── Painting ──────────────────────────────────────────────────────────────
+
+  function uploadFrameData(now) {
+    // Vessel geometry (linear filtered half-float lookup).
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, geomTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GEOM_N, 1, gl.RGBA, gl.FLOAT, V.geom);
+
+    // Chemistry: pack ADP and injury fields into an 8-bit RGBA grid. Linear filtering smooths it.
+    const g = V.grid;
+    for (let i = 0, k = 0, n = GRID_W * GRID_H; i < n; i++, k += 4) {
+      const gi = i * 4;
+      const adp = g[gi + 2];
+      g2[k] = adp <= 0 ? 0 : Math.min(255, Math.round(adp * 215));
+      g2[k + 1] = g[gi] <= 0 ? 0 : Math.min(255, Math.round(g[gi] * 255));
+      g2[k + 2] = g[gi + 1] <= 0 ? 0 : Math.min(255, Math.round(g[gi + 1] * 255));
+      g2[k + 3] = 0;
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gridTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, gl.RGBA, gl.UNSIGNED_BYTE, g2);
+
+    // Poke ring uniforms.
+    let age = -1;
+    if (pokeStart >= 0) {
+      age = (now - pokeStart) / 850;
+      if (age > 1.2) { age = -1; pokeStart = -1; }
+    }
+    pokeVec[0] = pokeX; pokeVec[1] = pokeY; pokeVec[2] = age; pokeVec[3] = pokeR;
+  }
+  const g2 = new Uint8Array(GRID_W * GRID_H * 4);
+  const pokeVec = new Float32Array(4);
+
+  function drawFullscreen(rt, program) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, rt ? rt.fbo : null);
+    if (rt) gl.viewport(0, 0, rt.w, rt.h);
+    else gl.viewport(0, 0, cw, ch);
+    gl.useProgram(program.program);
+    gl.bindVertexArray(emptyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function render(now) {
+    ensureCanvasSize();
+    uploadFrameData(now);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+
+    // 1. Scene: plasma, walls, signal, plug → offscreen.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneRT.fbo);
+    gl.viewport(0, 0, cw, ch);
+    gl.disable(gl.BLEND);
+    gl.clearColor(0.06, 0.02, 0.08, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(pBg.program);
+    gl.uniform2f(pBg.uniforms.uScreen, cw, ch);
+    gl.uniform1f(pBg.uniforms.uScale, cw / 192);
+    gl.uniform1f(pBg.uniforms.uFlowTime, flowTime);
+    gl.uniform4fv(pBg.uniforms.uPoke, pokeVec);
+    gl.uniform1i(pBg.uniforms.uGrid, 0);
+    gl.uniform1i(pBg.uniforms.uGeom, 1);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, gridTex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, geomTex);
+    gl.bindVertexArray(emptyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 2. Cells: red → white → platelets, all premultiplied over the plasma.
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(pCell.program);
+    gl.uniform2f(pCell.uniforms.uScreen, cw, ch);
+    gl.uniform1f(pCell.uniforms.uScale, cw / 192);
+    gl.bindVertexArray(cellVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cellVBO);
+
+    const drawCells = (data, count, mode, radius, box) => {
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.uniform1f(pCell.uniforms.uMode, mode);
+      gl.uniform1f(pCell.uniforms.uRadius, radius);
+      gl.uniform1f(pCell.uniforms.uBox, box);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    };
+    drawCells(V.rbc, N_RBC, 0, 1.16, 1.60);
+    drawCells(V.wbc, N_WBC, 2, 2.35, 1.46);
+    drawCells(V.plt, N_PLT, 1, 0.62, 2.80);
+    gl.bindVertexArray(null);
+
+    // 2b. Additive gold ADP bloom over the cells (colour only; destination alpha stays 1).
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+    gl.useProgram(pSignal.program);
+    gl.uniform2f(pSignal.uniforms.uScreen, cw, ch);
+    gl.uniform1f(pSignal.uniforms.uScale, cw / 192);
+    gl.uniform1f(pSignal.uniforms.uFlowTime, flowTime);
+    gl.uniform1i(pSignal.uniforms.uGrid, 0);
+    gl.uniform1i(pSignal.uniforms.uGeom, 1);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, gridTex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, geomTex);
+    drawFullscreen(sceneRT, pSignal);
+
+    // 3. Bloom: threshold → blur horizontally/vertically twice.
+    gl.disable(gl.BLEND);
+    gl.useProgram(pBright.program);
+    gl.uniform1i(pBright.uniforms.uTex, 0);
+    gl.uniform1f(pBright.uniforms.uThresh, targetFormat.hdr ? 0.70 : 0.55);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneRT.tex);
+    drawFullscreen(bloomRT1, pBright);
+
+    gl.useProgram(pBlur.program);
+    gl.uniform1i(pBlur.uniforms.uTex, 0);
+    const blur = (src, dst, dx, dy) => {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+      gl.uniform2f(pBlur.uniforms.uDir, dx / bw, dy / bh);
+      drawFullscreen(dst, pBlur);
+    };
+    blur(bloomRT1, bloomRT2, 1.0, 0.0);
+    blur(bloomRT2, bloomRT1, 0.0, 1.0);
+    blur(bloomRT1, bloomRT2, 1.75, 0.0);
+    blur(bloomRT2, bloomRT1, 0.0, 1.75);
+
+    // 4. Composite the lit scene and its bloom onto the screen.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, cw, ch);
+    gl.useProgram(pComp.program);
+    gl.uniform1i(pComp.uniforms.uScene, 0);
+    gl.uniform1i(pComp.uniforms.uBloom, 1);
+    gl.uniform1f(pComp.uniforms.uBloomStrength, hdrEnabled ? 0.95 : 0.8);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneRT.tex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bloomRT1.tex);
+    drawFullscreen(null, pComp);
+    gl.bindVertexArray(null);
+  }
+
+  // ── Test / automation hooks (harmless to the page; used by the headless check) ──
+
+  function summary() {
+    return {
+      seed, phase: clamp(Math.round(V.stats[2]), 0, 3),
+      clot: V.stats[0], flow: V.stats[1],
+      rbc: Math.round(V.stats[3]), plt: Math.round(V.stats[4]), wbc: Math.round(V.stats[5]),
+      activated: Math.round(V.stats[6]), adhered: Math.round(V.stats[7]), stuck: Math.round(V.stats[8]),
+      adp: V.stats[9], target: V.stats[10], steps: stepCount,
+      speed: speedValue, injury: injuryRadius, heparin: hepValue,
+      hdr: hdrEnabled, canvas: [cw, ch],
+    };
+  }
+  window.__corpuscle = {
+    pause() { paused = true; acc = 0; return summary(); },
+    resume() { paused = false; acc = 0; return summary(); },
+    captureStart() { captureNow = 0; document.body.classList.add('capture'); paused = true; acc = 0; return true; },
+    captureAt(ms) { captureNow = Number(ms) || 0; return captureNow; },
+    captureEnd() { captureNow = null; document.body.classList.remove('capture'); paused = false; lastFrame = performance.now(); acc = 0; return true; },
+    step(n, sp, hp) { const count = Math.max(0, Math.floor(n || 0)); for (let i = 0; i < count; i++) runSimStep(sp, hp); return summary(); },
+    injure(x, r, side) { applyInjury(x, side === undefined ? 0 : side, r === undefined ? injuryRadius : r, performance.now(), false); return summary(); },
+    reset(s) { paused = false; resetWorld(s, performance.now()); return summary(); },
+    state: summary,
+    screenToWorld(clientX, clientY) { return worldFromClient(clientX, clientY); },
+    worldToScreen(x, y) {
+      const r = canvas.getBoundingClientRect();
+      const sc = r.width / 192;
+      return { x: r.left + x * sc, y: r.top + r.height * 0.5 + (y - 54) * sc };
+    },
+    cursor(on) {
+      clipCursorOn = !!on;
+      clipCursor.hidden = !clipCursorOn;
+      clipCursor.classList.remove('down', 'hot');
+      return clipCursorOn;
+    },
+    title(on) {
+      const el = $('titlecard');
+      if (on) {
+        el.hidden = false;
+        void el.offsetWidth;
+        el.classList.add('show');
+      } else {
+        el.classList.remove('show');
+        setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 1250);
+      }
+      return !!on;
+    },
+    wallAt(x) { const g = geomAt(clamp(x, 0, 192)); return { top: g[0], bottom: g[1] }; },
+    bounds(x) { const g = geomAt(clamp(x, 0, 192)); return { top: g[0], bottom: g[1] }; },
+  };
+
+  // ── Boot, animation loop, resize ────────────────────────────────────────────
+
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); toast('GRAPHICS CONTEXT LOST — RELOAD', 4000); });
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { try { ensureCanvasSize(); } catch (e) { fatal(e.message); } }, 40); });
+  document.addEventListener('visibilitychange', () => { acc = 0; });
+
+  syncControlLabels();
+  resetWorld(seed, performance.now());
+
+  let lastFrame = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.075, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    if (!paused && !document.hidden) {
+      acc += dt;
+      let sub = 0;
+      while (acc >= FIXED && sub < 3) {
+        runSimStep(speedValue, hepValue);
+        acc -= FIXED;
+        sub += 1;
+      }
+      if (sub === 3) acc = 0;
+    } else {
+      acc = 0;
+    }
+    try {
+      const uiTime = captureNow === null ? now : captureNow;
+      render(uiTime);
+      updateHud(uiTime);
+    } catch (err) {
+      console.error(err);
+      paused = true;
+      fatal(err && err.message ? err.message : String(err));
+    }
+  }
+
+  ensureCanvasSize();
+  render(performance.now());
+  updateHud(performance.now());
+  requestAnimationFrame(frame);
+})().catch((err) => {
+  console.error(err);
+  const box = document.getElementById('fatal');
+  const txt = document.getElementById('fatal-text');
+  if (box) { box.hidden = false; if (txt) txt.textContent = (err && err.message) ? err.message : String(err); }
+});
+</script>
+</body>
+</html>

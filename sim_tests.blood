@@ -1,0 +1,295 @@
+namespace corpuscle
+
+fn zeros(n: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+fn zeros_u32(n: u64) -> Vec<u32> {
+    let v = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0u32) }
+    v
+}
+
+/// A complete test world: the same buffers the WebAssembly host allocates.
+struct Sim {
+    seed: u32,
+    step: u32,
+    rbc: Vec<f32>,
+    plt: Vec<f32>,
+    wbc: Vec<f32>,
+    grid: Vec<f32>,
+    plug: Vec<f32>,
+    geom: Vec<f32>,
+    stats: Vec<f32>,
+    scratch: Vec<u32>,
+}
+
+fn Sim.new(seed: u32, n_rbc: u64, n_plt: u64) -> Sim {
+    Sim {
+        seed: seed,
+        step: 0,
+        rbc: zeros(n_rbc * 8),
+        plt: zeros(n_plt * 8),
+        wbc: zeros(3 * 8),
+        grid: zeros(96 * 54 * 4),
+        plug: zeros(96 * 4),
+        geom: zeros(256 * 4),
+        stats: zeros(16),
+        scratch: zeros_u32(3600 + n_rbc),
+    }
+}
+
+fn Sim.init(mut s: Sim) {
+    init_world(s.seed, mut s.rbc, mut s.plt, mut s.wbc, mut s.grid, mut s.plug, mut s.geom, mut s.stats)
+    s.step = 0
+}
+
+fn Sim.step(mut s: Sim, speed: f32, heparin: f32) {
+    step_world(s.seed, s.step, speed, heparin, mut s.scratch, mut s.rbc, mut s.plt, mut s.wbc, mut s.grid, mut s.plug, mut s.geom, mut s.stats)
+    s.step += 1
+}
+
+fn Sim.warm(mut s: Sim, ticks: u32) {
+    for _ in 0..ticks { s.step(1.0, 0.0) }
+}
+
+fn Sim.injure(mut s: Sim, x: f32, radius: f32, side: u32) -> u32 {
+    injure_world(x, radius, side, mut s.grid, mut s.plug, mut s.stats)
+}
+
+fn Sim.clot(s: Sim) -> f32 { s.stats[0] }
+fn Sim.flow(s: Sim) -> f32 { s.stats[1] }
+fn Sim.phase(s: Sim) -> u32 { s.stats[2].to_u32() }
+
+@overflow(wrap)
+fn fold_f32(acc: u64, x: f32) -> u64 {
+    acc ^ (x.to_bits().to_u64() + 0x9e3779b9 + (acc << 6) + (acc >> 2))
+}
+
+fn fold_f32s(h0: u64, xs: [f32]) -> u64 {
+    let h = h0
+    for i in 0..xs.len() { h = fold_f32(h, xs[i]) }
+    h
+}
+
+/// A deterministic FNV-style digest over every observable buffer.
+fn Sim.digest(s: Sim) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    h = fold_f32s(fold_f32s(fold_f32s(fold_f32s(fold_f32s(fold_f32s(fold_f32s(h, s.rbc), s.plt), s.wbc), s.grid), s.plug), s.geom), s.stats)
+    h ^ s.step.to_u64() << 32
+}
+
+fn all_finite(xs: [f32]) -> bool {
+    for i in 0..xs.len() {
+        if !std.f32.is_finite(xs[i]) { return false }
+    }
+    true
+}
+
+fn inside_walls(geom: [f32], x: f32, y: f32, r: f32) -> bool {
+    let (top, bot) = geom_bounds(geom, fclamp(x, 0.0, WORLD_W))
+    if bot - top < 2.0 * r + 0.1 { return std.f32.abs(y - (top + bot) * 0.5) < 0.05 }
+    y >= top + r - 0.08 && y <= bot - r + 0.08
+}
+
+test "unwounded blood flows cleanly and stays in the vessel" {
+    let sim = Sim.new(0xC0A95C1E, 240, 60)
+    sim.init()
+    sim.warm(120)
+    assert sim.phase() == 0
+    assert sim.clot() == 0.0
+    assert sim.flow() > 0.98
+    assert sim.stats[3].to_u64() == 240
+    assert sim.stats[4].to_u64() == 60
+    assert sim.stats[5].to_u64() == 3
+    assert all_finite(sim.rbc) && all_finite(sim.plt) && all_finite(sim.wbc)
+    assert all_finite(sim.grid) && all_finite(sim.plug) && all_finite(sim.geom) && all_finite(sim.stats)
+    let outside: u64 = 0
+    for i in 0..240 {
+        let b = i * 8
+        if !inside_walls(sim.geom, sim.rbc[b], sim.rbc[b + 1], RBC_R) { outside += 1 }
+    }
+    assert outside == 0
+    // The column is not frozen or static: a finite digest is recorded and cells carry speed.
+    let moving: u64 = 0
+    for i in 0..240 {
+        let b = i * 8
+        if std.f32.hypot(sim.rbc[b + 2], sim.rbc[b + 3]) > 1.0 { moving += 1 }
+    }
+    assert moving > 200
+}
+
+test "full-sized pool stays finite, bounded and collision-separated" {
+    let sim = Sim.new(0x51A7C0DE, 1500, 300)
+    sim.init()
+    sim.warm(90)
+    assert sim.stats[3].to_u64() == 1500
+    assert sim.stats[4].to_u64() == 300
+    assert sim.flow() > 0.97
+    assert all_finite(sim.rbc) && all_finite(sim.plt)
+    let outside: u64 = 0
+    for i in 0..1500 {
+        let b = i * 8
+        if !inside_walls(sim.geom, sim.rbc[b], sim.rbc[b + 1], RBC_R) { outside += 1 }
+    }
+    assert outside == 0
+    // One relaxation pass per tick leaves a little soft overlap in dense traffic, but no
+    // collapsed clumps: even the closest pair keeps most of a radius between centres.
+    let collapsed: u64 = 0
+    for i in 0..1500 {
+        let ai = i * 8
+        for j in 0..1500 {
+            if j > i {
+                let bj = j * 8
+                let dx = sim.rbc[ai] - sim.rbc[bj]
+                let dy = sim.rbc[ai + 1] - sim.rbc[bj + 1]
+                if dx * dx + dy * dy < 0.36 { collapsed += 1 }
+            }
+        }
+    }
+    assert collapsed == 0
+}
+
+test "seeded replay is deterministic, before and after a wound" {
+    let a = Sim.new(1234567, 160, 90)
+    let b = Sim.new(1234567, 160, 90)
+    let c = Sim.new(7654321, 160, 90)
+    a.init()
+    b.init()
+    c.init()
+    a.warm(45)
+    b.warm(45)
+    c.warm(45)
+    assert a.digest() == b.digest()
+    assert a.digest() != c.digest()
+    // Same injury at the same fixed step, then the same 120 ticks.
+    a.injure(92.0, 5.0, 0)
+    b.injure(92.0, 5.0, 0)
+    c.injure(92.0, 5.0, 0)
+    for _ in 0..120 {
+        a.step(1.0, 0.0)
+        b.step(1.0, 0.0)
+        c.step(1.0, 0.0)
+    }
+    assert a.digest() == b.digest()
+    assert a.digest() != c.digest()
+    assert a.clot() > 0.0 && a.phase() > 0
+}
+
+test "a poke raises ADP, builds a plug and seals within the window" {
+    let sim = Sim.new(0xC0A95C1E, 180, 300)
+    sim.init()
+    sim.warm(45)
+    let flow_before = sim.flow()
+    assert sim.phase() == 0
+    let touched = sim.injure(96.0, 5.0, 0)
+    assert touched > 8
+    let early_phase: u32 = 0
+    let sealed_at: u64 = 0
+    for k in 1..=900 {
+        sim.step(1.0, 0.0)
+        if k == 60 { early_phase = sim.phase() }
+        if sealed_at == 0 && sim.phase() == 3 { sealed_at = k }
+    }
+    assert early_phase < 3                 // still clotting after one second
+    assert sealed_at >= 180                // not instant
+    assert sealed_at <= 780                // sealed by 13 seconds
+    assert sim.clot() >= 0.975
+    assert sim.phase() == 3
+    assert sim.flow() < flow_before * 0.15  // the lumen is choked
+    assert sim.stats[7].to_u64() >= 20      // real platelets adhered to the plug
+    assert sim.stats[8].to_u64() >= 1       // a white cell stuck to the wall
+    assert sim.stats[9] > 0.08              // ADP field is alive
+    assert all_finite(sim.plug) && all_finite(sim.geom) && all_finite(sim.stats)
+    // Every RBC remains inside the narrowed lumen, including the jam behind the plug.
+    let outside: u64 = 0
+    for i in 0..180 {
+        let b = i * 8
+        if !inside_walls(sim.geom, sim.rbc[b], sim.rbc[b + 1], RBC_R) { outside += 1 }
+    }
+    assert outside == 0
+}
+
+test "heparin slows clotting and preserves more flow at four seconds" {
+    let plain = Sim.new(999331, 120, 300)
+    let thinned = Sim.new(999331, 120, 300)
+    plain.init()
+    thinned.init()
+    plain.warm(30)
+    thinned.warm(30)
+    plain.injure(100.0, 5.0, 0)
+    thinned.injure(100.0, 5.0, 0)
+    for _ in 0..240 {
+        plain.step(1.0, 0.0)
+        thinned.step(1.0, 1.0)
+    }
+    assert plain.phase() >= 2
+    assert plain.clot() > thinned.clot() + 0.08
+    assert plain.flow() < thinned.flow()
+    assert thinned.clot() > 0.02
+}
+
+test "reset clears every trace of the wound" {
+    let sim = Sim.new(424242, 90, 60)
+    sim.init()
+    sim.warm(20)
+    sim.injure(104.0, 6.0, 1)
+    for _ in 0..420 { sim.step(1.0, 0.0) }
+    assert sim.clot() > 0.5
+    assert sim.stats[10] > 0.0
+    sim.init()
+    assert sim.phase() == 0
+    assert sim.clot() == 0.0
+    assert sim.flow() == 1.0
+    assert sim.stats[10] == 0.0
+    assert sim.stats[6] == 0.0 && sim.stats[7] == 0.0 && sim.stats[8] == 0.0
+    assert all_finite(sim.plug) && all_finite(sim.grid) && all_finite(sim.stats)
+    let plug_nonzero: u64 = 0
+    for i in 0..sim.plug.len() { if sim.plug[i] != 0.0 { plug_nonzero += 1 } }
+    assert plug_nonzero == 0
+}
+
+test "dragged wounds accumulate target width on both walls" {
+    let top = Sim.new(7, 80, 40)
+    let bottom = Sim.new(7, 80, 40)
+    top.init()
+    bottom.init()
+    top.injure(70.0, 4.0, 0)
+    top.injure(82.0, 4.0, 0)
+    bottom.injure(70.0, 4.0, 0)
+    bottom.injure(82.0, 4.0, 1)
+    top.step(1.0, 0.0)
+    bottom.step(1.0, 0.0)
+    assert top.stats[10] > 15.0
+    // Top-only wounds leave bottom target empty; the mixed drag populates both.
+    let top_only_bottom: u64 = 0
+    for i in 0..96 {
+        if top.plug[i * 4 + 3] > 0.0 { top_only_bottom += 1 }
+    }
+    assert top_only_bottom == 0
+    let both_sides: u64 = 0
+    for i in 0..96 {
+        if bottom.plug[i * 4 + 2] > 0.0 { both_sides += 1 }
+        if bottom.plug[i * 4 + 3] > 0.0 { both_sides += 1 }
+    }
+    assert both_sides >= 4
+}
+
+test "ADP diffuses away from the injured columns" {
+    let sim = Sim.new(31337, 60, 60)
+    sim.init()
+    sim.injure(96.0, 5.0, 0)
+    for _ in 0..90 { sim.step(1.0, 0.0) }
+    assert sim.stats[9] > 0.08
+    let spread: u64 = 0
+    for iy in 0..54 {
+        for ix in 0..96 {
+            if ix < 42 || ix > 53 {
+                if sim.grid[(iy * 96 + ix) * 4 + 2] > 0.005 { spread += 1 }
+            }
+        }
+    }
+    assert spread > 10
+}

@@ -1,0 +1,9 @@
+# Blood store and caches
+.blood/
+__pycache__/
+*.log
+
+# Local tooling / captures
+node_modules/
+clip/frames/
+*.tmp
