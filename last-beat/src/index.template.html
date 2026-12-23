@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>LAST BEAT — a red-cell odyssey</title>
+<meta name="description" content="The body has sixty seconds. You are the last oxygen. A cinematic rhythm-survival game inside a dying heart.">
+<meta name="theme-color" content="#070203">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%23a4133c'/><circle cx='16' cy='16' r='6' fill='%2333001a'/></svg>">
+<style>
+  :root{
+    --red:#ff2e63; --hot:#ff6b4a; --pale:#ffe3e8; --dim:#c99aa6;
+    --cyan:#7df9ff; --gold:#ffd166; --ink:#070203;
+    --panel:rgba(12,2,5,.82); --line:rgba(255,255,255,.14);
+    --mono:ui-monospace,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;
+    --serif:'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'Times New Roman',serif;
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ height:100%; background:var(--ink); overflow:hidden; overscroll-behavior:none; }
+  body{
+    font-family:var(--mono); color:var(--pale);
+    -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent;
+    touch-action:none;
+  }
+  canvas{ position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #gl{ z-index:0; }
+  #fx{ z-index:1; pointer-events:none; }
+  #ui{ position:fixed; inset:0; z-index:2; pointer-events:none; }
+  button{ font-family:inherit; color:inherit; cursor:pointer; pointer-events:auto; }
+  button:focus-visible{ outline:2px solid var(--cyan); outline-offset:3px; }
+  .hidden{ opacity:0 !important; visibility:hidden !important; pointer-events:none !important; }
+  .overlay{
+    position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    opacity:0; visibility:hidden; pointer-events:none;
+    transition:opacity .4s ease, visibility .4s ease;
+  }
+  .overlay.show{ opacity:1; visibility:visible; pointer-events:auto; }
+
+  /* ---------------- HUD ---------------- */
+  #hud{
+    position:absolute; left:0; right:0; top:0; z-index:4;
+    display:flex; align-items:flex-start; justify-content:space-between; gap:14px;
+    padding:max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
+    transition:opacity .35s ease, visibility .35s ease;
+    text-shadow:0 2px 12px rgba(0,0,0,.85);
+  }
+  .hud-left{ min-width:150px; }
+  .brand{ font-family:var(--serif); font-weight:900; font-size:20px; letter-spacing:-.02em; line-height:1; }
+  .brand span{ color:var(--red); font-style:italic; }
+  #actLabel{ margin-top:7px; font-size:9.5px; letter-spacing:.24em; color:var(--dim); text-transform:uppercase; }
+  .hud-center{ flex:1; display:flex; flex-direction:column; align-items:center; gap:7px; max-width:440px; }
+  .o2-row{ display:flex; align-items:center; gap:9px; width:100%; justify-content:center; }
+  .o2-label{ font-size:11px; letter-spacing:.14em; color:var(--cyan); font-weight:700; }
+  .o2-bar{
+    position:relative; width:min(240px, 34vw); height:11px; border-radius:99px;
+    background:rgba(255,255,255,.09); border:1px solid rgba(255,255,255,.22);
+    overflow:hidden; box-shadow:inset 0 1px 4px rgba(0,0,0,.6), 0 0 18px rgba(125,249,255,.12);
+  }
+  #o2Fill{
+    position:absolute; inset:0; width:100%; transform-origin:left center;
+    background:linear-gradient(90deg,#2ad8ff,#7df9ff 55%,#f2ffff);
+    box-shadow:0 0 18px rgba(125,249,255,.85); transition:background .3s ease;
+  }
+  #o2Fill.low{ background:linear-gradient(90deg,#ff2e63,#ff8a5c); box-shadow:0 0 18px rgba(255,46,99,.9); }
+  .o2-shine{ position:absolute; inset:0; background:linear-gradient(180deg,rgba(255,255,255,.35),transparent 55%); pointer-events:none; }
+  #o2Val{ font-size:11px; width:30px; text-align:left; color:var(--pale); font-variant-numeric:tabular-nums; }
+  .score-row{ display:flex; align-items:baseline; gap:9px; font-variant-numeric:tabular-nums; }
+  .score-label{ font-size:9px; letter-spacing:.22em; color:var(--dim); }
+  #scoreVal{ font-size:22px; font-weight:800; letter-spacing:.02em; }
+  .mult{ font-size:12px; font-weight:800; color:var(--gold); text-shadow:0 0 14px rgba(255,209,102,.6); }
+  .hud-right{ display:flex; align-items:center; gap:8px; }
+  .combo-box{ display:flex; flex-direction:column; align-items:flex-end; margin-right:6px; line-height:1; }
+  #comboVal{ font-size:22px; font-weight:900; color:var(--gold); font-variant-numeric:tabular-nums; text-shadow:0 0 16px rgba(255,209,102,.55); }
+  .combo-box small{ font-size:8px; letter-spacing:.2em; color:var(--dim); margin-top:4px; }
+  .icon-btn{
+    width:36px; height:36px; border-radius:50%; border:1px solid var(--line);
+    background:rgba(10,2,4,.55); color:var(--pale); font-size:14px; line-height:1;
+    display:flex; align-items:center; justify-content:center; backdrop-filter:blur(8px);
+    transition:background .2s, border-color .2s, transform .2s;
+  }
+  .icon-btn:hover{ background:rgba(255,46,99,.22); border-color:rgba(255,46,99,.65); transform:translateY(-1px); }
+  .icon-btn.off{ color:#7d5b63; }
+
+  #beatHud{
+    position:absolute; left:50%; bottom:max(18px, env(safe-area-inset-bottom)); transform:translateX(-50%);
+    z-index:4; display:flex; flex-direction:column; align-items:center; gap:7px;
+    transition:opacity .35s ease, visibility .35s ease; pointer-events:none;
+  }
+  .beat-dots{ display:flex; gap:9px; align-items:center; height:14px; }
+  .beat-dots i{
+    display:block; width:7px; height:7px; border-radius:50%; background:rgba(255,255,255,.22);
+    transition:transform .08s ease, background .08s ease, box-shadow .08s ease;
+  }
+  .beat-dots i.on{ background:var(--gold); transform:scale(1.65); box-shadow:0 0 14px rgba(255,209,102,.95); }
+  .beat-dots i.near{ background:rgba(255,209,102,.55); }
+  .beat-hint{ font-size:9px; letter-spacing:.22em; color:rgba(255,227,232,.62); text-transform:uppercase; text-shadow:0 2px 10px #000; }
+
+  #finaleHud{
+    position:absolute; left:50%; top:max(108px, calc(env(safe-area-inset-top) + 92px)); transform:translateX(-50%);
+    z-index:4; display:flex; flex-direction:column; align-items:center; gap:10px; width:min(92vw, 560px);
+    transition:opacity .35s ease, visibility .35s ease; pointer-events:none; text-align:center;
+  }
+  .finale-title{ font-family:var(--serif); font-size:clamp(22px, 3.4vw, 38px); font-weight:900; letter-spacing:.04em; color:var(--pale); text-shadow:0 0 30px rgba(255,46,99,.75), 0 3px 16px #000; }
+  .pips{ display:flex; gap:7px; flex-wrap:wrap; justify-content:center; }
+  .pips i{ width:22px; height:6px; border-radius:99px; background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.18); transition:all .15s ease; }
+  .pips i.hit{ background:var(--gold); border-color:var(--gold); box-shadow:0 0 14px rgba(255,209,102,.9); }
+  .pips i.miss{ background:rgba(255,46,99,.55); border-color:var(--red); }
+  .pips i.now{ transform:scaleY(1.7); border-color:var(--cyan); }
+  .finale-hint{ font-size:10px; letter-spacing:.26em; color:var(--cyan); text-transform:uppercase; text-shadow:0 0 16px rgba(125,249,255,.5), 0 2px 10px #000; }
+
+  #subtitle{
+    position:absolute; left:50%; bottom:max(78px, calc(env(safe-area-inset-bottom) + 62px)); transform:translateX(-50%);
+    z-index:4; width:min(88vw, 780px); text-align:center; padding:10px 26px;
+    background:linear-gradient(90deg, transparent, rgba(4,0,1,.72) 18%, rgba(4,0,1,.72) 82%, transparent);
+    font-family:var(--serif); font-style:italic; font-size:clamp(14px, 1.55vw, 19px); line-height:1.45; color:var(--pale);
+    text-shadow:0 2px 14px #000; transition:opacity .35s ease, visibility .35s ease; pointer-events:none;
+  }
+  #subSpeaker{ font-family:var(--mono); font-style:normal; font-size:9.5px; letter-spacing:.2em; color:var(--red); margin-right:10px; vertical-align:2px; text-transform:uppercase; }
+  #subText::after{ content:'▌'; color:var(--red); opacity:.75; animation:blink 1s steps(2) infinite; margin-left:2px; }
+  @keyframes blink{ 50%{ opacity:0; } }
+
+  #toast{
+    position:absolute; left:50%; top:max(84px, calc(env(safe-area-inset-top) + 70px)); transform:translateX(-50%) translateY(-8px);
+    z-index:8; padding:9px 18px; border-radius:99px; background:rgba(10,2,4,.88); border:1px solid rgba(255,209,102,.45);
+    color:var(--gold); font-size:11px; letter-spacing:.14em; text-transform:uppercase; box-shadow:0 10px 30px rgba(0,0,0,.5);
+    transition:opacity .25s ease, transform .25s ease, visibility .25s ease; pointer-events:none; white-space:nowrap;
+  }
+  #toast.show{ opacity:1; visibility:visible; transform:translateX(-50%) translateY(0); }
+
+  /* ---------------- Title ---------------- */
+  #title{
+    background:
+      radial-gradient(ellipse at 50% 38%, rgba(90,6,20,.28), transparent 58%),
+      linear-gradient(180deg, rgba(4,0,1,.72) 0%, rgba(4,0,1,.12) 30%, rgba(4,0,1,.18) 55%, rgba(4,0,1,.92) 100%);
+    justify-content:space-between; padding:max(28px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  }
+  .title-top{ display:flex; flex-direction:column; align-items:center; text-align:center; margin-top:min(7vh, 70px); }
+  .kicker{ font-size:clamp(9px, 1vw, 11px); letter-spacing:.52em; color:var(--red); text-transform:uppercase; margin-bottom:12px; text-shadow:0 0 20px rgba(255,46,99,.6); }
+  .logo{
+    font-family:var(--serif); font-weight:900; font-size:clamp(64px, 13.5vw, 188px); line-height:.82; letter-spacing:-.055em;
+    color:#fff1f3; text-shadow:0 0 60px rgba(255,46,99,.5), 0 0 140px rgba(255,46,99,.28), 0 8px 0 rgba(60,0,12,.55);
+  }
+  .logo em{ font-style:italic; color:var(--red); text-shadow:0 0 50px rgba(255,46,99,.85), 0 0 120px rgba(255,46,99,.4); }
+  .tagline{ margin-top:18px; font-family:var(--serif); font-style:italic; font-size:clamp(15px, 1.8vw, 22px); color:#f3c9d2; text-shadow:0 2px 18px #000; max-width:640px; }
+  .title-actions{ display:flex; flex-direction:column; align-items:center; gap:10px; width:min(420px, 88vw); margin-top:auto; }
+  .btn{
+    position:relative; width:100%; display:flex; flex-direction:column; align-items:flex-start; gap:4px;
+    padding:14px 20px; border-radius:14px; border:1px solid rgba(255,255,255,.2);
+    background:rgba(12,2,5,.62); backdrop-filter:blur(12px); text-align:left;
+    transition:transform .18s ease, border-color .18s ease, background .18s ease, box-shadow .18s ease;
+  }
+  .btn:hover{ transform:translateY(-2px); border-color:rgba(255,46,99,.7); background:rgba(30,4,10,.78); box-shadow:0 12px 34px rgba(0,0,0,.45), 0 0 26px rgba(255,46,99,.18); }
+  .btn:active{ transform:translateY(0) scale(.99); }
+  .btn .btn-k{ font-size:13px; font-weight:800; letter-spacing:.16em; }
+  .btn small{ font-size:8.5px; letter-spacing:.18em; color:var(--dim); text-transform:uppercase; }
+  .btn.primary{
+    background:linear-gradient(100deg, #ff2e63, #ff6b4a 62%, #ffb36b);
+    border-color:rgba(255,255,255,.5); color:#21030a;
+    box-shadow:0 10px 40px rgba(255,46,99,.38), inset 0 1px 0 rgba(255,255,255,.45);
+  }
+  .btn.primary small{ color:rgba(33,3,10,.68); }
+  .btn.primary:hover{ box-shadow:0 14px 50px rgba(255,46,99,.55), inset 0 1px 0 rgba(255,255,255,.5); }
+  .btn.ghost{ background:rgba(8,1,3,.35); border-color:rgba(255,255,255,.12); padding:11px 20px; }
+  .btn.ghost .btn-k{ font-size:11px; color:var(--dim); }
+  .title-foot{ display:flex; flex-direction:column; align-items:center; gap:6px; margin-top:16px; }
+  #bestLine{ font-size:10px; letter-spacing:.2em; color:var(--gold); text-transform:uppercase; text-shadow:0 0 16px rgba(255,209,102,.4); }
+  .foot-note{ font-size:8px; letter-spacing:.22em; color:rgba(255,227,232,.4); text-transform:uppercase; }
+
+  /* ---------------- Panels ---------------- */
+  .panel{
+    background:radial-gradient(ellipse at 50% 0%, rgba(90,8,24,.35), transparent 60%), rgba(4,0,1,.78);
+    backdrop-filter:blur(6px); padding:24px;
+  }
+  .card{
+    width:min(760px, 92vw); max-height:88vh; overflow:auto; pointer-events:auto;
+    background:linear-gradient(160deg, rgba(28,4,10,.92), rgba(8,1,3,.94));
+    border:1px solid rgba(255,255,255,.14); border-radius:22px; padding:clamp(22px, 3.4vw, 38px);
+    box-shadow:0 40px 120px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.08);
+    text-align:center; scrollbar-width:thin;
+  }
+  .card-kicker{ font-size:9px; letter-spacing:.34em; color:var(--red); text-transform:uppercase; margin-bottom:10px; }
+  .card h2{ font-family:var(--serif); font-weight:900; font-size:clamp(34px, 5.4vw, 62px); line-height:.95; letter-spacing:-.02em; color:#fff1f3; text-shadow:0 0 40px rgba(255,46,99,.35); }
+  .card h2 em{ color:var(--red); font-style:italic; }
+  .card p.lead{ margin:14px auto 0; max-width:560px; font-family:var(--serif); font-style:italic; font-size:clamp(14px, 1.5vw, 18px); line-height:1.5; color:#e8bcc6; }
+  .card-actions{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:22px; }
+  .card-actions .btn{ width:auto; min-width:150px; align-items:center; text-align:center; padding:12px 20px; }
+  .card-actions .btn.primary{ color:#21030a; }
+  .stat-grid{ display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-top:22px; }
+  .stat{ padding:12px 8px; border-radius:12px; background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.09); }
+  .stat b{ display:block; font-size:clamp(18px, 2.4vw, 28px); font-weight:900; color:var(--pale); font-variant-numeric:tabular-nums; line-height:1.1; }
+  .stat span{ display:block; margin-top:5px; font-size:8px; letter-spacing:.18em; color:var(--dim); text-transform:uppercase; }
+  .rank-row{ display:flex; align-items:center; justify-content:center; gap:14px; margin-top:18px; }
+  .rank-badge{
+    width:64px; height:64px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-family:var(--serif); font-size:34px; font-weight:900; font-style:italic;
+    border:2px solid var(--gold); color:var(--gold); background:rgba(255,209,102,.08);
+    box-shadow:0 0 30px rgba(255,209,102,.35), inset 0 0 20px rgba(255,209,102,.12);
+  }
+  .rank-copy{ text-align:left; }
+  .rank-copy b{ display:block; font-size:12px; letter-spacing:.18em; color:var(--gold); text-transform:uppercase; }
+  .rank-copy span{ display:block; margin-top:4px; font-family:var(--serif); font-style:italic; font-size:14px; color:#e8bcc6; }
+  .newbest{ display:inline-block; margin-top:12px; padding:5px 12px; border-radius:99px; background:rgba(255,209,102,.14); border:1px solid rgba(255,209,102,.5); color:var(--gold); font-size:9px; letter-spacing:.2em; text-transform:uppercase; }
+  .how-grid{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:20px; text-align:left; }
+  .how-item{ padding:14px 16px; border-radius:14px; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); }
+  .how-item b{ display:block; font-size:10px; letter-spacing:.18em; color:var(--cyan); text-transform:uppercase; margin-bottom:6px; }
+  .how-item p{ font-size:12px; line-height:1.55; color:#d9b3bc; }
+  .how-item p kbd{ display:inline-block; padding:1px 6px; border-radius:5px; background:rgba(255,255,255,.1); border:1px solid rgba(255,255,255,.18); color:var(--pale); font-family:var(--mono); font-size:10px; }
+  .how-foot{ margin-top:18px; font-size:10px; letter-spacing:.14em; color:var(--dim); line-height:1.7; }
+  .dead-title{ color:#ff5b7a !important; text-shadow:0 0 50px rgba(255,46,99,.65) !important; }
+  .win-title{ color:#fff3d6 !important; text-shadow:0 0 50px rgba(255,209,102,.55) !important; }
+  .win-title em{ color:var(--gold) !important; }
+  .cause{ margin-top:12px; font-family:var(--serif); font-style:italic; font-size:15px; color:#e8bcc6; }
+
+  /* ---------------- Act card ---------------- */
+  #actcard{
+    background:radial-gradient(ellipse at 50% 46%, rgba(96,6,22,.55), rgba(4,0,1,.93) 68%);
+    text-align:center; padding:24px;
+  }
+  .act-kicker{ font-size:11px; letter-spacing:.56em; color:var(--red); text-transform:uppercase; margin-bottom:14px; text-shadow:0 0 22px rgba(255,46,99,.7); }
+  #actTitle{ font-family:var(--serif); font-weight:900; font-size:clamp(46px, 9.5vw, 128px); line-height:.88; letter-spacing:-.035em; color:#fff1f3; text-shadow:0 0 60px rgba(255,46,99,.45), 0 8px 0 rgba(50,0,10,.5); }
+  .act-rule{ width:min(220px, 40vw); height:1px; margin:22px auto; background:linear-gradient(90deg, transparent, var(--red), transparent); box-shadow:0 0 18px rgba(255,46,99,.7); animation:ruleGrow .9s cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes ruleGrow{ from{ transform:scaleX(0); opacity:0; } to{ transform:scaleX(1); opacity:1; } }
+  #actSub{ font-family:var(--serif); font-style:italic; font-size:clamp(15px, 1.8vw, 22px); color:#edc3cc; max-width:620px; margin:0 auto; }
+  .act-hint{ position:absolute; bottom:max(30px, env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); font-size:9px; letter-spacing:.28em; color:rgba(255,227,232,.5); text-transform:uppercase; animation:pulseHint 1.8s ease-in-out infinite; white-space:nowrap; }
+  @keyframes pulseHint{ 50%{ opacity:.35; } }
+
+  /* ---------------- Mobile ---------------- */
+  #mobileSurge{
+    display:none; position:fixed; right:max(22px, env(safe-area-inset-right)); bottom:max(26px, env(safe-area-inset-bottom));
+    z-index:6; width:92px; height:92px; border-radius:50%; border:2px solid rgba(255,255,255,.55);
+    background:radial-gradient(circle at 34% 28%, #ffe6a8, #ff6b4a 42%, #ff2e63 68%, #7a0a22);
+    color:#26040c; font-weight:900; font-size:12px; letter-spacing:.12em;
+    box-shadow:0 0 34px rgba(255,46,99,.65), inset 0 2px 0 rgba(255,255,255,.5), 0 12px 26px rgba(0,0,0,.5);
+    align-items:center; justify-content:center; pointer-events:auto; touch-action:none;
+    transition:transform .08s ease, filter .08s ease;
+  }
+  #mobileSurge:active{ transform:scale(.92); filter:brightness(1.25); }
+  body.touch #mobileSurge.show{ display:flex; }
+
+  @media (max-width: 760px){
+    #hud{ padding-left:12px; padding-right:12px; gap:8px; }
+    .hud-left{ min-width:0; }
+    .brand{ font-size:15px; }
+    #actLabel{ font-size:7.5px; letter-spacing:.16em; margin-top:5px; }
+    .o2-bar{ width:min(150px, 26vw); height:9px; }
+    .o2-label{ font-size:9px; }
+    #o2Val{ font-size:9px; width:24px; }
+    #scoreVal{ font-size:17px; }
+    .score-label{ display:none; }
+    .mult{ font-size:10px; }
+    .combo-box{ margin-right:0; }
+    #comboVal{ font-size:17px; }
+    .combo-box small{ font-size:6.5px; }
+    .icon-btn{ width:31px; height:31px; font-size:12px; }
+    .hud-right{ gap:5px; }
+    .hud-center{ gap:4px; }
+    #subtitle{ bottom:max(112px, calc(env(safe-area-inset-bottom) + 96px)); font-size:13px; padding:8px 16px; width:94vw; }
+    #beatHud{ bottom:max(16px, env(safe-area-inset-bottom)); left:18px; transform:none; align-items:flex-start; }
+    .beat-hint{ display:none; }
+    #finaleHud{ top:max(96px, calc(env(safe-area-inset-top) + 82px)); }
+    .pips i{ width:16px; height:5px; }
+    .stat-grid{ grid-template-columns:repeat(2, 1fr); }
+    .how-grid{ grid-template-columns:1fr; }
+    .card{ padding:22px 18px; border-radius:18px; }
+    .card-actions .btn{ flex:1 1 140px; min-width:0; }
+    .title-actions{ width:min(360px, 90vw); }
+    .logo{ font-size:clamp(58px, 20vw, 110px); }
+    .tagline{ font-size:14px; margin-top:12px; }
+    .title-top{ margin-top:min(5vh, 40px); }
+    .rank-badge{ width:52px; height:52px; font-size:27px; }
+    .rank-copy span{ font-size:12px; }
+  }
+  @media (max-height: 640px){
+    .title-top{ margin-top:10px; }
+    .logo{ font-size:clamp(48px, 11vh, 96px); }
+    .tagline{ margin-top:8px; font-size:14px; }
+    .btn{ padding:10px 16px; }
+    .title-foot{ margin-top:8px; }
+  }
+  @media (prefers-reduced-motion: reduce){
+    *{ animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl" aria-label="LAST BEAT — a red-cell odyssey"></canvas>
+<canvas id="fx" aria-hidden="true"></canvas>
+
+<div id="ui">
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-left">
+      <div class="brand">LAST<span>BEAT</span></div>
+      <div id="actLabel">ACT I — THE ARTERY</div>
+    </div>
+    <div class="hud-center">
+      <div class="o2-row">
+        <span class="o2-label">O₂</span>
+        <div class="o2-bar"><div id="o2Fill"></div><div class="o2-shine"></div></div>
+        <span id="o2Val">100</span>
+      </div>
+      <div class="score-row">
+        <span class="score-label">SCORE</span>
+        <span id="scoreVal">0</span>
+        <span id="multVal" class="mult">x1.0</span>
+      </div>
+    </div>
+    <div class="hud-right">
+      <div class="combo-box"><span id="comboVal">0</span><small>COMBO</small></div>
+      <button id="muteBtn" class="icon-btn" aria-label="Toggle sound" title="Sound">♪</button>
+      <button id="pauseBtn" class="icon-btn" aria-label="Pause" title="Pause">Ⅱ</button>
+    </div>
+  </div>
+
+  <div id="beatHud" class="hidden">
+    <div class="beat-dots"><i></i><i></i><i></i><i></i></div>
+    <div class="beat-hint" id="beatHint">SPACE / CLICK — SURGE ON THE BEAT</div>
+  </div>
+
+  <div id="finaleHud" class="hidden">
+    <div class="finale-title">RESTART THE HEART</div>
+    <div id="finalePips" class="pips"></div>
+    <div class="finale-hint" id="finaleHint">HIT SURGE ON THE BEAT</div>
+  </div>
+
+  <div id="subtitle" class="hidden"><span id="subSpeaker"></span><span id="subText"></span></div>
+  <div id="toast" class="hidden"></div>
+
+  <!-- Title -->
+  <section id="title" class="overlay show">
+    <div class="title-top">
+      <div class="kicker">A RED-CELL ODYSSEY</div>
+      <h1 class="logo">LAST <em>BEAT</em></h1>
+      <div class="tagline">The body has sixty seconds. You are the last oxygen.</div>
+    </div>
+    <div class="title-actions">
+      <button id="btnStory" class="btn primary"><span class="btn-k">BEGIN THE BEAT</span><small>STORY · ~90 SEC</small></button>
+      <button id="btnEndless" class="btn"><span class="btn-k">ENDLESS</span><small>HOW LONG CAN YOU HOLD IT?</small></button>
+      <button id="btnHow" class="btn ghost"><span class="btn-k">HOW TO PLAY</span></button>
+    </div>
+    <div class="title-foot">
+      <div id="bestLine">BEST — 0</div>
+      <div class="foot-note">HEADPHONES RECOMMENDED · SOUND ON</div>
+    </div>
+  </section>
+
+  <!-- How to play -->
+  <section id="howto" class="overlay panel">
+    <div class="card">
+      <div class="card-kicker">FIELD MANUAL</div>
+      <h2>HOW TO <em>SURVIVE</em></h2>
+      <p class="lead">You are RBC-7, the last oxygen-carrying cell in a body going into cardiac arrest. Reach the SA node and give the heart one more beat.</p>
+      <div class="how-grid">
+        <div class="how-item"><b>Move</b><p>Mouse / touch drag, or <kbd>WASD</kbd> / <kbd>arrows</kbd>. Stay inside the vessel — the walls pulse with every beat.</p></div>
+        <div class="how-item"><b>Surge</b><p><kbd>Space</kbd> / click / the SURGE button. Hit it <em>on the beat</em> for a shockwave that shatters clots, pulls in oxygen, and builds your combo.</p></div>
+        <div class="how-item"><b>Oxygen</b><p>Your O₂ is your health and your timer. Collect cyan orbs, pass through pulse gates, and avoid clots, crystals, and white blood cells.</p></div>
+        <div class="how-item"><b>The Heart</b><p>At the end of the story, hit ten surges on the beat to restart the heart. Misses cost oxygen. Endless mode is a pure score chase.</p></div>
+      </div>
+      <div class="how-foot">Every perfect surge raises your multiplier. A hit resets the combo. The beat is your weapon.</div>
+      <div class="card-actions">
+        <button id="btnHowClose" class="btn primary"><span class="btn-k">GOT IT</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Act card -->
+  <section id="actcard" class="overlay actcard">
+    <div class="act-kicker" id="actKicker">ACT I</div>
+    <h2 id="actTitle">THE ARTERY</h2>
+    <div class="act-rule"></div>
+    <p id="actSub">Oxygen is falling. Follow the pulse.</p>
+    <div class="act-hint">CLICK / SPACE TO CONTINUE</div>
+  </section>
+
+  <!-- Pause -->
+  <section id="pause" class="overlay panel">
+    <div class="card">
+      <div class="card-kicker">PAUSED</div>
+      <h2>HOLD THE <em>BEAT</em></h2>
+      <p class="lead">The body waits. Take a breath.</p>
+      <div class="card-actions">
+        <button id="btnResume" class="btn primary"><span class="btn-k">RESUME</span></button>
+        <button id="btnRestart" class="btn"><span class="btn-k">RESTART</span></button>
+        <button id="btnQuit" class="btn ghost"><span class="btn-k">QUIT TO TITLE</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dead -->
+  <section id="dead" class="overlay panel">
+    <div class="card">
+      <div class="card-kicker">THE LINE GOES FLAT</div>
+      <h2 class="dead-title">FLATLINE</h2>
+      <div class="cause" id="deadCause">The oxygen ran out before the muscle did.</div>
+      <div class="rank-row">
+        <div class="rank-badge" id="deadRank">C</div>
+        <div class="rank-copy"><b id="deadRankName">FLATLINE</b><span id="deadRankLine">The heart needed one more beat.</span></div>
+      </div>
+      <div id="deadNewBest" class="newbest hidden">NEW PERSONAL BEST</div>
+      <div class="stat-grid">
+        <div class="stat"><b id="deadScore">0</b><span>SCORE</span></div>
+        <div class="stat"><b id="deadTime">0:00</b><span>TIME</span></div>
+        <div class="stat"><b id="deadCombo">0</b><span>BEST COMBO</span></div>
+        <div class="stat"><b id="deadDist">0m</b><span>DISTANCE</span></div>
+      </div>
+      <div class="card-actions">
+        <button id="btnRetry" class="btn primary"><span class="btn-k">ONE MORE TRY</span></button>
+        <button id="btnShareDead" class="btn"><span class="btn-k">SAVE CARD</span></button>
+        <button id="btnCopyDead" class="btn ghost"><span class="btn-k">COPY RESULT</span></button>
+        <button id="btnMenuDead" class="btn ghost"><span class="btn-k">TITLE</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Win -->
+  <section id="win" class="overlay panel">
+    <div class="card">
+      <div class="card-kicker">THE HEART CATCHES</div>
+      <h2 class="win-title">ONE MORE <em>BEAT</em></h2>
+      <div class="cause" id="winCause">You carried the last oxygen home. The body breathes again.</div>
+      <div class="rank-row">
+        <div class="rank-badge" id="winRank">S</div>
+        <div class="rank-copy"><b id="winRankName">PACEMAKER</b><span id="winRankLine">You did not miss a beat.</span></div>
+      </div>
+      <div id="winNewBest" class="newbest hidden">NEW PERSONAL BEST</div>
+      <div class="stat-grid">
+        <div class="stat"><b id="winScore">0</b><span>SCORE</span></div>
+        <div class="stat"><b id="winTime">0:00</b><span>TIME</span></div>
+        <div class="stat"><b id="winCombo">0</b><span>BEST COMBO</span></div>
+        <div class="stat"><b id="winO2">0%</b><span>OXYGEN LEFT</span></div>
+      </div>
+      <div class="card-actions">
+        <button id="btnAgain" class="btn primary"><span class="btn-k">BEAT IT AGAIN</span></button>
+        <button id="btnEndlessFromWin" class="btn"><span class="btn-k">ENDLESS MODE</span></button>
+        <button id="btnShareWin" class="btn"><span class="btn-k">SAVE CARD</span></button>
+        <button id="btnCopyWin" class="btn ghost"><span class="btn-k">COPY RESULT</span></button>
+        <button id="btnMenuWin" class="btn ghost"><span class="btn-k">TITLE</span></button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<button id="mobileSurge" aria-label="Surge">SURGE</button>
+<canvas id="shareCard" width="1200" height="630" style="display:none"></canvas>
+
+<script>
+/*__SHADERS__*/
+</script>
+<script>
+/*__AUDIO__*/
+</script>
+<script>
+/*__GAME__*/
+</script>
+</body>
+</html>

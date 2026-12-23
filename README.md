@@ -2,20 +2,34 @@
 
 **A living drop of blood — now a 3D blood game. Both written in Blood.**
 
-Two builds, one obsession:
+Two Blood builds, one obsession — plus a new red-cell arcade game:
 
 | | What | Live | Single offline file |
 |---|---|---|---|
 | **CORPUSCLE: SWARM — THE LAST CLOT** | A story-driven 3D blood game. 03:07 AM: Maya, 29, hit-and-run. You are 32 platelets inside her torn capillary. Seal five chapters of breaches before her blood runs out. | **[decrux9812.github.io/corpuscle](https://decrux9812.github.io/corpuscle/)** | [`swarm.html`](swarm.html) · 280.8 KiB · 19.6 KiB wasm |
 | **Corpuscle** | The original living-drop toy. Poke a capillary wall, platelets pile up, a clot forms, flow chokes. | [corpuscle.html](https://decrux9812.github.io/corpuscle/corpuscle.html) | [`corpuscle.html`](corpuscle.html) · 120.5 KiB · 30.4 KiB wasm |
+| **LAST BEAT — A RED-CELL ODYSSEY** | A rhythm arcade game: you are RBC-7, the last oxygen-carrying red cell in a body with sixty seconds to live. Ride three acts and hit ten beats to restart the heart. | **[decrux9812.github.io/corpuscle/last-beat](https://decrux9812.github.io/corpuscle/last-beat/)** | [`last-beat/index.html`](last-beat/index.html) · 141.9 KiB · WebGL2 |
 
 **Repo:** [github.com/DECRUX9812/corpuscle](https://github.com/DECRUX9812/corpuscle)
 
-Both are self-contained offline HTML files: simulation + tests compiled from **Blood → WebAssembly**, painted by a thin WebGL2 host. No server, CDN, accounts or network. The 3D game was built by two subagent swarms against written contracts: v1 core/renderer/shell/QA (`swarm/ABI.md`), then v2 story + true-3D graphics (`swarm/V2_BRIEF.md`).
+The Blood builds are self-contained offline HTML files: simulation + tests compiled from **Blood → WebAssembly**, painted by a thin WebGL2 host. No server, CDN, accounts or network. The 3D game was built by two subagent swarms against written contracts: v1 core/renderer/shell/QA (`swarm/ABI.md`), then v2 story + true-3D graphics (`swarm/V2_BRIEF.md`).
 
 > Corpuscle is a simplified, scientifically inspired toy. It is **not** a medical device and **not** medical advice.
 
 **Videos:** [25 s 2D launch clip](clip/corpuscle-launch.mp4) · [13.9 s 2D Discord cut (8.1 MB, captions + score)](clip/corpuscle-short.mp4)
+
+---
+
+## LAST BEAT — a red-cell odyssey
+
+A standalone rhythm arcade game (WebGL2, no Blood, no dependencies): you are **RBC-7**, the last oxygen-carrying red cell in a body with sixty seconds to live. Ride the bloodstream through **The Artery**, **The Capillary** and **The Heart**, then hit ten beats on the mark to **Restart the Heart**.
+
+**▶ Play: [decrux9812.github.io/corpuscle/last-beat](https://decrux9812.github.io/corpuscle/last-beat/)** · single offline file [`last-beat/index.html`](last-beat/index.html) · 141.9 KiB
+
+![LAST BEAT title](last-beat/screenshots/title.jpg)
+![LAST BEAT finale — Restart the Heart](last-beat/screenshots/finale-restart-the-heart.jpg)
+
+Move with mouse, touch drag, or WASD/arrows. Surge on the beat with Space, click, tap, or the on-screen SURGE button: a perfect surge shatters clots, pulls in oxygen, and builds the combo. Collect cyan oxygen orbs, avoid dark clots and yellow crystals, and pass pulse gates on the beat. Includes procedural WebAudio heartbeat music and SFX, SA NODE / RBC-7 story subtitles, act cards, ranks, a 1200×630 share-card PNG export, copy-result text, localStorage bests, Endless mode, and a mobile layout. Source, build script and screenshots live in [`last-beat/`](last-beat/).
 
 ---
 
