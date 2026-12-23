@@ -97,6 +97,11 @@ button { color: inherit; }
 .pip.wbc { background: #d8c8ff; color: #d8c8ff; }
 .counts .micro { margin-left: 8px; padding-left: 16px; border-left: 1px solid rgba(255, 230, 236, .16); font-size: 8px; letter-spacing: .17em; opacity: .42; }
 .fineprint { margin: 9px 0 0 42px; font-size: 7.5px; line-height: 1.5; font-weight: 500; letter-spacing: .16em; color: rgba(240, 210, 222, .44); }
+.swarm-link { pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; margin: 11px 0 0 42px; padding: 7px 11px 7px 10px; border-radius: 999px; border: 1px solid rgba(255, 208, 117, .34); background: linear-gradient(180deg, rgba(255, 192, 96, .15), rgba(110, 34, 34, .15)); color: #ffe3b5; font: 600 8.5px/1 var(--mono); letter-spacing: .18em; text-decoration: none; text-shadow: 0 0 14px rgba(255, 190, 100, .3); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); transition: color .2s, border-color .2s, background .2s, transform .2s, box-shadow .2s; }
+.swarm-link i { width: 6px; height: 6px; border-radius: 50%; background: #ffd075; box-shadow: 0 0 10px #ffb54a; flex: none; animation: breathe 2.4s ease-in-out infinite; }
+.swarm-link span { color: #ffd075; font-size: 11px; margin-left: 2px; }
+.swarm-link:hover, .swarm-link:focus-visible { color: #fff7e6; border-color: rgba(255, 208, 117, .72); background: linear-gradient(180deg, rgba(255, 192, 96, .25), rgba(140, 44, 38, .24)); box-shadow: 0 0 24px rgba(255, 176, 84, .18); transform: translateY(-1px); outline: none; }
+.capture .swarm-link, .bare .swarm-link { display: none; }
 
 /* ── Top right ────────────────────────────────────────────────────────────── */
 #top-right {
@@ -361,6 +366,7 @@ kbd { font-family: var(--mono); font-size: 10px; padding: 2px 5px; border-radius
   #top-right { top: 14px; right: 14px; }
   .counts { margin-left: 2px; margin-top: 13px; gap: 11px; font-size: 9px; }
   .fineprint { margin-left: 2px; font-size: 6.8px; letter-spacing: .11em; }
+  .swarm-link { margin-left: 2px; margin-top: 9px; padding: 6px 10px 6px 9px; font-size: 8px; }
   .counts .micro { display: none; }
   .tag { font-size: 7.5px; }
   .vitals { width: 132px; gap: 5px; }

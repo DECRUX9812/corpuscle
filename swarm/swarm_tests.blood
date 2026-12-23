@@ -1,0 +1,1253 @@
+namespace swarm
+
+// Blood tests for the swarm simulation core. Every test drives the same world operations the
+// WebAssembly exports call, over buffers of exactly the host's sizes.
+
+fn zeros(n: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+/// A complete test world: the same buffers the WebAssembly host allocates.
+struct Sim {
+    seed: u32,
+    step: u32,
+    rbc: Vec<f32>,
+    plt: Vec<f32>,
+    swarm: Vec<f32>,
+    breach: Vec<f32>,
+    game: Vec<f32>,
+}
+
+fn Sim.new(seed: u32) -> Sim {
+    Sim {
+        seed: seed,
+        step: 0,
+        rbc: zeros(N_RBC * 12),
+        plt: zeros(N_PLT * 12),
+        swarm: zeros(N_SWARM * 8),
+        breach: zeros(N_BREACH * 12),
+        game: zeros(GAME_N),
+    }
+}
+
+fn Sim.init(mut s: Sim) -> u32 {
+    init_world(s.seed, mut s.rbc, mut s.plt, mut s.swarm, mut s.breach, mut s.game)
+    s.step = 0
+    s.game[0].to_u32()
+}
+
+fn Sim.tick(mut s: Sim, mode: u32, hold: u32, focus: u32, speed: f32) -> u32 {
+    let ph = step_world(
+        s.seed,
+        s.step,
+        mode,
+        hold,
+        focus,
+        speed,
+        mut s.rbc,
+        mut s.plt,
+        mut s.swarm,
+        mut s.breach,
+        mut s.game,
+    )
+    s.step += 1
+    ph
+}
+
+fn Sim.play(mut s: Sim, hold: u32, focus: u32) -> u32 {
+    s.tick(0, hold, focus, 1.0)
+}
+
+fn Sim.ambient(mut s: Sim, hold: u32, focus: u32, speed: f32) -> u32 {
+    s.tick(1, hold, focus, speed)
+}
+
+// ── Test helpers ────────────────────────────────────────────────────────────────────────────
+
+@overflow(wrap)
+fn fold_f32(acc: u64, x: f32) -> u64 {
+    acc ^ (x.to_bits().to_u64() + 0x9e3779b9 + (acc << 6) + (acc >> 2))
+}
+
+fn fold_slice(h0: u64, xs: [f32]) -> u64 {
+    let h = h0
+    for i in 0..xs.len() { h = fold_f32(h, xs[i]) }
+    h
+}
+
+fn digest_slice(xs: [f32]) -> u64 {
+    fold_slice(0xcbf29ce484222325, xs)
+}
+
+fn Sim.digest(s: Sim) -> u64 {
+    let h = digest_slice(s.rbc)
+    h = fold_slice(fold_slice(fold_slice(fold_slice(h, s.plt), s.swarm), s.breach), s.game)
+    h ^ (s.step.to_u64() << 32)
+}
+
+fn all_finite(xs: [f32]) -> bool {
+    for i in 0..xs.len() {
+        if !std.f32.is_finite(xs[i]) { return false }
+    }
+    true
+}
+
+fn absf(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+/// True when (x,y,z) with axial coordinate s sits inside the tube at its radial band.
+fn inside_tube(x: f32, y: f32, z: f32, s: f32) -> bool {
+    if s < -25.5 - 0.0005 || s > 25.5 + 0.0005 { return false }
+    if absf(x - s) > 0.002 { return false }
+    let cy = center_y(s)
+    let cz = center_z(s)
+    let dy = y - cy
+    let dz = z - cz
+    let d = std.f32.sqrt(dy * dy + dz * dz)
+    let r = radius(s)
+    if r <= 0.0 { return false }
+    d <= r * 0.84 + 0.003 && d <= r + 0.003
+}
+
+/// Counts ambient cells whose stored fields or world positions break the layout contract.
+fn count_ambient_bad(rbc: [f32], plt: [f32]) -> u64 {
+    let bad: u64 = 0
+    for i in 0..N_RBC {
+        let b = i * 12
+        if !inside_tube(rbc[b], rbc[b + 1], rbc[b + 2], rbc[b + 7]) { bad += 1 }
+        if rbc[b + 7] < -25.5 || rbc[b + 7] > 25.5 { bad += 1 }
+        if rbc[b + 9] < -0.84 || rbc[b + 9] > 0.84 { bad += 1 }
+        if rbc[b + 6] < 0.499 || rbc[b + 6] > 0.581 { bad += 1 }
+        if rbc[b + 4] < 0.029 || rbc[b + 4] > 0.351 { bad += 1 }
+        if rbc[b + 5] < 0.0 || rbc[b + 5] > 1.0 { bad += 1 }
+        if rbc[b + 10] < 0.0 || rbc[b + 10] > 1.001 { bad += 1 }
+        if rbc[b + 11] < 0.0 || rbc[b + 11] > 1.0 { bad += 1 }
+        if rbc[b + 3] < 0.0 || rbc[b + 3] >= TAU + 0.001 { bad += 1 }
+    }
+    for i in 0..N_PLT {
+        let b = i * 12
+        if !inside_tube(plt[b], plt[b + 1], plt[b + 2], plt[b + 7]) { bad += 1 }
+        if plt[b + 7] < -25.5 || plt[b + 7] > 25.5 { bad += 1 }
+        if plt[b + 9] < -0.84 || plt[b + 9] > 0.84 { bad += 1 }
+        if plt[b + 6] < 0.219 || plt[b + 6] > 0.301 { bad += 1 }
+        if plt[b + 4] < 0.029 || plt[b + 4] > 0.351 { bad += 1 }
+    }
+    bad
+}
+
+/// True when an active/sealed breach slot obeys the placement rules in ABI.md.
+fn breach_well_placed(breach: [f32], slot: u64) -> bool {
+    let b = slot * 12
+    let st = breach[b + 3]
+    if st != 1.0 && st != 2.0 { return false }
+    let s = breach[b + 9]
+    let angle = breach[b + 8]
+    if s < -13.5 - 0.0005 || s > 13.5 + 0.0005 { return false }
+    if angle < 0.12 * PI - 0.0005 || angle > 0.88 * PI + 0.0005 { return false }
+    if std.f32.sin(angle) <= 0.0 { return false }
+    let (px, py, pz) = tube_point(s, 1.0, angle)
+    if absf(breach[b] - px) > 0.002 { return false }
+    if absf(breach[b + 1] - py) > 0.002 { return false }
+    if absf(breach[b + 2] - pz) > 0.002 { return false }
+    // Camera-facing: z is displaced toward +Z relative to the tube centreline at this x.
+    if breach[b + 2] <= center_z(s) { return false }
+    true
+}
+
+/// Smallest 3D centre-to-centre distance from one breach slot to every other active/sealed slot.
+fn breach_clearance(breach: [f32], slot: u64) -> f32 {
+    let b = slot * 12
+    let md: f32 = 1000000.0
+    for j in 0..N_BREACH {
+        if j != slot {
+            let bj = j * 12
+            if breach[bj + 3] > 0.5 {
+                let dx = breach[b] - breach[bj]
+                let dy = breach[b + 1] - breach[bj + 1]
+                let dz = breach[b + 2] - breach[bj + 2]
+                let d = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+                if d < md { md = d }
+            }
+        }
+    }
+    md
+}
+
+fn count_state(breach: [f32], state: f32) -> u64 {
+    let n: u64 = 0
+    for i in 0..N_BREACH {
+        if breach[i * 12 + 3] == state { n += 1 }
+    }
+    n
+}
+
+fn first_active(breach: [f32]) -> u32 {
+    for i in 0..N_BREACH {
+        if breach[i * 12 + 3] == 1.0 { return i.to_u32() }
+    }
+    7
+}
+
+/// Deterministic auto-player focus: nearest active breach to the last anchor point.
+fn pick_focus(breach: [f32], ax: f32, ay: f32, az: f32) -> u32 {
+    let f: u32 = 7
+    let bd: f32 = 1.0e9
+    for i in 0..N_BREACH {
+        let b = i * 12
+        if breach[b + 3] == 1.0 {
+            let dx = breach[b] - ax
+            let dy = breach[b + 1] - ay
+            let dz = breach[b + 2] - az
+            let d2 = dx * dx + dy * dy + dz * dz
+            if d2 < bd {
+                bd = d2
+                f = i.to_u32()
+            }
+        }
+    }
+    f
+}
+
+/// Holds `focus` until that breach seals (state 2). Returns ticks used (0 if never sealed).
+fn seal_focus(mut s: Sim, focus: u32) -> u64 {
+    let used: u64 = 0
+    let b = focus.to_u64() * 12
+    for _ in 0..400 {
+        if s.breach[b + 3] == 1.0 {
+            s.play(1, focus)
+            used += 1
+        }
+    }
+    if s.breach[b + 3] == 2.0 { used } else { 0 }
+}
+
+fn swarm_centroid(swarm: [f32]) -> (f32, f32, f32) {
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    let cz: f32 = 0.0
+    for i in 0..N_SWARM {
+        let b = i * 8
+        cx += swarm[b]
+        cy += swarm[b + 1]
+        cz += swarm[b + 2]
+    }
+    let inv = 1.0 / N_SWARM.to_f32()
+    (cx * inv, cy * inv, cz * inv)
+}
+
+fn swarm_spread(swarm: [f32], cx: f32, cy: f32, cz: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..N_SWARM {
+        let b = i * 8
+        let dx = swarm[b] - cx
+        let dy = swarm[b + 1] - cy
+        let dz = swarm[b + 2] - cz
+        sum += std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+    sum / N_SWARM.to_f32()
+}
+
+fn swarm_glow_avg(swarm: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..N_SWARM { sum += swarm[i * 8 + 5] }
+    sum / N_SWARM.to_f32()
+}
+
+fn swarm_modes_all(swarm: [f32], mode: f32) -> bool {
+    for i in 0..N_SWARM {
+        if swarm[i * 8 + 6] != mode { return false }
+    }
+    true
+}
+
+// ── 1. Init ─────────────────────────────────────────────────────────────────────────────────
+
+test "init lays out fixed buffers, inactive breaches and opening game state" {
+    let s = Sim.new(0x5A17BEEF)
+    let ret = s.init()
+    assert ret == 0
+    assert s.rbc.len() == 1600 * 12
+    assert s.plt.len() == 220 * 12
+    assert s.swarm.len() == 32 * 8
+    assert s.breach.len() == 7 * 12
+    assert s.game.len() == 16
+    assert all_finite(s.rbc) && all_finite(s.plt) && all_finite(s.swarm)
+    assert all_finite(s.breach) && all_finite(s.game)
+
+    // Game opening state
+    assert s.game[0] == 0.0
+    assert s.game[1] == 1.0
+    assert s.game[2] == 0.0
+    assert s.game[3] == 1.0
+    assert s.game[4] == 0.0
+    assert s.game[5] == 100.0
+    assert s.game[6] == 0.0
+    assert s.game[7] == 0.0
+    assert s.game[8] == 0.0
+    assert s.game[9] == 0.0
+    assert s.game[10] == 0.0
+    assert s.game[11] == 0.0
+    assert s.game[12] == 1.0
+    assert s.game[13] == 7.0
+    assert s.game[14] == 0.0
+    assert s.game[15] == 2.0
+
+    // Every breach slot inactive and zeroed
+    for i in 0..N_BREACH {
+        for k in 0..12 {
+            assert s.breach[i * 12 + k] == 0.0
+        }
+    }
+    assert count_state(s.breach, 1.0) == 0
+    assert count_state(s.breach, 2.0) == 0
+
+    // Ambient cells: exact shared geometry + field ranges
+    assert count_ambient_bad(s.rbc, s.plt) == 0
+    let rbc_min_s: f32 = 100.0
+    let rbc_max_s: f32 = -100.0
+    let rbc_pos: u64 = 0
+    let rbc_neg: u64 = 0
+    for i in 0..N_RBC {
+        let b = i * 12
+        if s.rbc[b + 7] < rbc_min_s { rbc_min_s = s.rbc[b + 7] }
+        if s.rbc[b + 7] > rbc_max_s { rbc_max_s = s.rbc[b + 7] }
+        if s.rbc[b + 9] > 0.0 { rbc_pos += 1 }
+        if s.rbc[b + 9] < 0.0 { rbc_neg += 1 }
+        let (px, py, pz) = tube_point(s.rbc[b + 7], s.rbc[b + 9], s.rbc[b + 8])
+        assert absf(s.rbc[b] - px) < 0.0005
+        assert absf(s.rbc[b + 1] - py) < 0.0005
+        assert absf(s.rbc[b + 2] - pz) < 0.0005
+    }
+    assert rbc_min_s < -24.5 && rbc_max_s > 24.5
+    assert rbc_pos > 400 && rbc_neg > 400
+
+    // Player swarm: 32 finite gold orbs hovering near (0, -0.1, 1.0), mode 0
+    assert swarm_modes_all(s.swarm, 0.0)
+    let (cx, cy, cz) = swarm_centroid(s.swarm)
+    let cd = std.f32.sqrt(cx * cx + (cy + 0.1) * (cy + 0.1) + (cz - 1.0) * (cz - 1.0))
+    assert cd < 1.2
+    for i in 0..N_SWARM {
+        let b = i * 8
+        assert s.swarm[b + 4] >= 0.159 && s.swarm[b + 4] <= 0.281
+        assert s.swarm[b + 5] >= 0.0 && s.swarm[b + 5] <= 1.0
+        assert s.swarm[b + 6] == 0.0
+        assert s.swarm[b + 7] >= 0.0 && s.swarm[b + 7] <= 1.0
+        if !std.f32.is_finite(s.swarm[b]) || !std.f32.is_finite(s.swarm[b + 1]) || !std.f32.is_finite(s.swarm[b + 2]) {
+            assert false
+        }
+    }
+
+    // Re-init wipes a dirty world back to the exact seeded opening.
+    let fresh = Sim.new(0x5A17BEEF)
+    fresh.init()
+    for _ in 0..400 { s.play(1, 0) }
+    assert s.digest() != fresh.digest()
+    s.init()
+    assert s.digest() == fresh.digest()
+}
+
+// ── 2. Ambient / attract mode ───────────────────────────────────────────────────────────────
+
+test "ambient mode streams cells inside the tube and freezes gameplay" {
+    let s = Sim.new(0x00A3B1E7)
+    s.init()
+    let g0 = digest_slice(s.game)
+    let b0 = digest_slice(s.breach)
+
+    let x0 = zeros(N_RBC * 12)
+    for i in 0..N_RBC { x0[i * 12] = s.rbc[i * 12 + 7] }
+    let px0 = zeros(N_PLT)
+    for i in 0..N_PLT { px0[i] = s.plt[i * 12 + 7] }
+
+    let saw_wrap = false
+    let bad: u64 = 0
+    for t in 0..600 {
+        let prev_s0 = s.rbc[7]
+        // Attract ticks ignore hold/focus and never spawn or advance the game.
+        let ph = s.ambient(1, 2, 1.0)
+        if ph != 0 { bad += 1 }
+        let s0 = s.rbc[7]
+        let ds = s0 - prev_s0
+        if t < 400 {
+            if ds < -25.0 { saw_wrap = true } else if ds < -0.001 || ds > 0.6 { bad += 1 }
+        }
+        if t % 25 == 0 {
+            if count_ambient_bad(s.rbc, s.plt) != 0 { bad += 1 }
+            if !all_finite(s.swarm) { bad += 1 }
+        }
+    }
+    assert bad == 0
+    assert saw_wrap
+
+    // Game and breaches untouched by 600 ambient ticks.
+    assert digest_slice(s.game) == g0
+    assert digest_slice(s.breach) == b0
+    assert s.game[0] == 0.0 && s.game[1] == 1.0 && s.game[6] == 0.0 && s.game[9] == 0.0
+    assert s.game[13] == 7.0 && s.game[14] == 0.0
+    assert count_state(s.breach, 1.0) == 0
+
+    // Cells moved (streaming) and stayed inside the tube throughout.
+    let moved_rbc: u64 = 0
+    for i in 0..N_RBC {
+        if absf(s.rbc[i * 12] - x0[i * 12]) > 0.05 { moved_rbc += 1 }
+    }
+    assert moved_rbc > 1550
+    let moved_plt: u64 = 0
+    for i in 0..N_PLT {
+        if absf(s.plt[i * 12 + 7] - px0[i]) > 0.05 { moved_plt += 1 }
+    }
+    assert moved_plt > 210
+    assert count_ambient_bad(s.rbc, s.plt) == 0
+
+    // Swarm stays in its hover cloud, all mode 0.
+    assert swarm_modes_all(s.swarm, 0.0)
+    let (cx, cy, cz) = swarm_centroid(s.swarm)
+    let cd = std.f32.sqrt(cx * cx + (cy + 0.1) * (cy + 0.1) + (cz - 1.0) * (cz - 1.0))
+    assert cd < 1.0
+    let glow = swarm_glow_avg(s.swarm)
+    assert glow > 0.12 && glow < 0.35
+}
+
+// ── 3. Play opening ─────────────────────────────────────────────────────────────────────────
+
+test "play opening spawns a camera-facing breach, leaks blood, and hold fills it" {
+    let s = Sim.new(0x0B1EED01)
+    s.init()
+    // First spawn is gated on waveClock >= 0.9 s (54 ticks at 1/60).
+    for _ in 0..53 { s.play(0, 7) }
+    assert s.game[9] < 0.9
+    assert s.game[10] == 0.0
+    assert count_state(s.breach, 1.0) == 0
+    assert s.game[5] == 100.0
+
+    s.play(0, 7)
+    // f32 accumulation lands 0.9 s a few 1e-7 short; the core's small clock tolerance still
+    // fires the spawn on tick 54 exactly as nominal.
+    assert s.game[9] > 0.899 && s.game[9] < 0.92
+    assert s.game[10] == 1.0
+    assert s.game[8] == 1.0
+    assert s.game[15] == 2.0
+    assert count_state(s.breach, 1.0) == 1
+    assert s.breach[3] == 1.0
+    assert s.breach[4] == 0.0
+    assert s.breach[6] == 1.0
+    assert s.breach[10] == 1.0
+    assert s.breach[5] > 0.0
+    assert s.breach[7] > 0.0
+    assert breach_well_placed(s.breach, 0)
+    assert absf(s.breach[7] - breach_leak(1, 1.0, 0.0)) < 0.0002
+    assert s.game[5] < 100.0
+
+    // One more second without holding: blood drops steadily, clot never fills, no second spawn yet.
+    let blood_after_spawn = s.game[5]
+    for _ in 0..60 { s.play(0, 7) }
+    assert s.game[8] == 1.0
+    assert s.game[10] == 1.0
+    assert s.breach[4] == 0.0
+    assert s.game[5] < blood_after_spawn - 0.7
+    assert s.game[5] > 90.0
+    assert absf(s.breach[7] - 1.09) < 0.001
+    assert s.breach[5] > 1.0 && s.breach[5] < 1.2
+
+    // Focus + hold on the active breach: clot rises at 0.52/s, leak and blood follow the formula.
+    let clot0 = s.breach[4]
+    let blood_before = s.game[5]
+    for _ in 0..30 { s.play(1, 0) }
+    let expected_clot = 30.0 * DT * 0.52
+    assert s.breach[4] > clot0 + expected_clot - 0.002
+    assert s.breach[4] < clot0 + expected_clot + 0.002
+    assert s.breach[3] == 1.0
+    assert s.game[13] == 0.0 && s.game[14] == 1.0
+    let expected_leak = breach_leak(1, 1.0, s.breach[4])
+    assert absf(s.breach[7] - expected_leak) < 0.0005
+    assert s.breach[7] < 1.0
+    assert s.game[5] < blood_before
+    assert s.game[5] > 85.0
+    assert s.game[0] == 0.0
+}
+
+// ── 4. Seal, score, combo and wave transition ───────────────────────────────────────────────
+
+test "sealing awards score, stops the leak, and intermission advances the wave" {
+    let s = Sim.new(0x5EA1ED00)
+    s.init()
+    for _ in 0..54 { s.play(0, 7) }
+    assert s.breach[3] == 1.0
+
+    // Seal slot 0 (first seal ever → combo 1, base 145).
+    let t1 = seal_focus(mut s, 0)
+    assert t1 > 100 && t1 < 130
+    assert s.breach[3] == 2.0
+    assert s.breach[4] == 1.0
+    assert s.breach[7] == 0.0
+    assert s.game[7] == 1.0
+    assert s.game[8] == 0.0
+    assert s.game[2] == 145.0
+    assert s.game[3] == 1.0
+    assert s.game[4] == 5.5
+    assert s.game[12] == 1.0
+    assert s.game[11] == 0.0
+    assert s.game[10] == 1.0
+    let age_sealed = s.breach[5]
+
+    // A sealed breach stops draining blood: over the next 20 ticks (before breach 2 spawns at
+    // 3.51 s) blood is unchanged and every breach leak is exactly zero.
+    let blood_sealed = s.game[5]
+    for _ in 0..20 {
+        s.play(0, 7)
+        assert s.breach[7] == 0.0
+    }
+    assert absf(s.game[5] - blood_sealed) < 0.0001
+    assert s.breach[5] == age_sealed
+    assert s.game[8] == 0.0
+    assert s.game[10] == 1.0
+
+    // Second wave-1 breach spawns at 0.9 + 2.61 = 3.51 s in the next free slot.
+    let guard1: u64 = 0
+    while s.game[10] < 2.0 && guard1 < 60 {
+        s.play(0, 7)
+        guard1 += 1
+    }
+    assert s.game[10] == 2.0
+    assert s.breach[12 + 3] == 1.0
+    assert s.breach[12 + 4] == 0.0
+    assert s.breach[12 + 6] == 1.0
+    assert s.breach[12 + 10] == 1.0
+    assert breach_well_placed(s.breach, 1)
+    assert breach_clearance(s.breach, 1) >= 3.19
+    assert s.game[8] == 1.0
+
+    // Seal slot 1 inside the 5.5 s combo window → combo 2, score + 2*145.
+    let t2 = seal_focus(mut s, 1)
+    assert t2 > 100 && t2 < 130
+    assert s.breach[12 + 3] == 2.0
+    assert s.game[7] == 2.0
+    assert s.game[8] == 0.0
+    assert s.game[3] == 2.0
+    assert s.game[12] == 2.0
+    assert s.game[4] == 5.5
+    assert s.game[2] == 435.0
+    // Wave 1 cleared → intermission with the clock reset.
+    assert s.game[0] == 0.0
+    assert s.game[1] == 1.0
+    assert s.game[11] == 1.0
+    assert s.game[9] == 0.0
+    assert s.game[10] == 2.0
+    let blood_int = s.game[5]
+
+    // Intermission lasts 2.2 s: at 131 ticks still wave 1, no leaks, blood unchanged.
+    for _ in 0..131 { s.play(0, 7) }
+    assert s.game[1] == 1.0
+    assert s.game[11] == 1.0
+    assert s.game[9] > 2.1 && s.game[9] < 2.2
+    assert absf(s.game[5] - blood_int) < 0.0001
+
+    // Tick 132 crosses 2.2 s → wave 2, count 3, blood +7 (clamped at 100), breaches cleared.
+    s.play(0, 7)
+    assert s.game[0] == 0.0
+    assert s.game[1] == 2.0
+    assert s.game[15] == 3.0
+    assert s.game[11] == 0.0
+    assert s.game[9] == 0.0
+    assert s.game[10] == 0.0
+    assert s.game[5] == fmin(100.0, blood_int + 7.0)
+    for k in 0..84 { assert s.breach[k] == 0.0 }
+    assert count_state(s.breach, 0.0) == 7
+    // Elapsed keeps counting through play and intermission.
+    assert absf(s.game[6] - s.step.to_f32() * DT) < 0.001
+}
+
+// ── 5. Auto-player through all five waves ───────────────────────────────────────────────────
+
+test "auto-player clears all five waves: 18 seals, rupture, victory" {
+    let s = Sim.new(0x5A17BEEF)
+    s.init()
+    let ax: f32 = 0.0
+    let ay: f32 = -0.1
+    let az: f32 = 1.0
+
+    let prev_st: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let bad: u64 = 0
+    let spawns: u64 = 0
+    let ruptures: u64 = 0
+    let seen1 = false
+    let seen2 = false
+    let seen3 = false
+    let seen4 = false
+    let seen5 = false
+    let prev_sealed: f32 = 0.0
+    let prev_score: f32 = 0.0
+    let max_wave: u32 = 0
+    let ended: u64 = 0
+    let i: u64 = 0
+
+    while i < 7200 && ended == 0 {
+        let f = pick_focus(s.breach, ax, ay, az)
+        if f < 7 {
+            let b = f.to_u64() * 12
+            ax = s.breach[b]
+            ay = s.breach[b + 1]
+            az = s.breach[b + 2]
+        }
+        let ph = s.play(1, f)
+        let w = s.game[1].to_u32()
+        if w < 1 || w > 5 { bad += 1 }
+        if w > max_wave { max_wave = w }
+        if w == 1 {
+            seen1 = true
+            if s.game[15] != 2.0 { bad += 1 }
+        } else if w == 2 {
+            seen2 = true
+            if s.game[15] != 3.0 { bad += 1 }
+        } else if w == 3 {
+            seen3 = true
+            if s.game[15] != 4.0 { bad += 1 }
+        } else if w == 4 {
+            seen4 = true
+            if s.game[15] != 4.0 { bad += 1 }
+        } else if w == 5 {
+            seen5 = true
+            if s.game[15] != 5.0 { bad += 1 }
+        }
+
+        // Monotonic / bounded bookkeeping
+        if s.game[7] < prev_sealed { bad += 1 }
+        if s.game[2] < prev_score { bad += 1 }
+        prev_sealed = s.game[7]
+        prev_score = s.game[2]
+        if s.game[3] < 1.0 || s.game[3] > 5.0 { bad += 1 }
+        if s.game[12] < s.game[3] || s.game[12] > 5.0 { bad += 1 }
+        if s.game[5] <= 0.0 || s.game[5] > 100.0 { bad += 1 }
+        if s.game[13] != f.to_f32() { bad += 1 }
+        if s.game[14] != 1.0 { bad += 1 }
+        if s.game[8] != count_state(s.breach, 1.0).to_f32() { bad += 1 }
+        if s.game[7] < count_state(s.breach, 2.0).to_f32() { bad += 1 }
+        // Spawn detection: a slot going inactive→bleeding is a fresh breach.
+        for k in 0..N_BREACH {
+            let b = k * 12
+            let st = s.breach[b + 3]
+            if prev_st[k] < 0.5 && st == 1.0 {
+                spawns += 1
+                if !breach_well_placed(s.breach, k) { bad += 1 }
+                if s.breach[b + 10] != w.to_f32() { bad += 1 }
+                if breach_clearance(s.breach, k) < 3.19 { bad += 1 }
+                let sz = s.breach[b + 6]
+                if w == 5 && s.game[10] == 5.0 {
+                    ruptures += 1
+                    if absf(sz - 1.55) > 0.0001 { bad += 1 }
+                } else {
+                    let expect = 1.0 + 0.04 * (w.to_f32() - 1.0)
+                    if absf(sz - expect) > 0.0001 { bad += 1 }
+                }
+            }
+            if prev_st[k] == 1.0 && st == 2.0 {
+                if s.breach[b + 4] != 1.0 || s.breach[b + 7] != 0.0 { bad += 1 }
+            }
+            prev_st[k] = st
+        }
+
+        if ph != 0 { ended = i + 1 }
+        i += 1
+    }
+
+    assert ended > 0
+    assert ended < 7200
+    assert bad == 0
+    assert ended.to_f32() * DT > 50.0 && ended.to_f32() * DT < 60.0
+    assert spawns == 18
+    assert ruptures == 1
+    assert seen1 && seen2 && seen3 && seen4 && seen5
+    assert max_wave == 5
+
+    // Victory state
+    assert s.game[0] == 1.0
+    assert s.game[1] == 5.0
+    assert s.game[11] == 2.0
+    assert s.game[7] == 18.0
+    assert s.game[8] == 0.0
+    assert s.game[15] == 5.0
+    assert s.game[12] == 5.0
+    assert s.game[3] == 5.0
+    assert s.game[5] > 70.0
+    assert s.game[2] == 21106.0
+    assert absf(s.game[6] - ended.to_f32() * DT) < 0.001
+
+    // Five sealed breaches remain in wave 5: four normal (1.16) + one rupture (1.55).
+    let sealed_slots = count_state(s.breach, 2.0)
+    assert sealed_slots == 5
+    let n_norm: u64 = 0
+    let n_rupt: u64 = 0
+    for k in 0..N_BREACH {
+        let b = k * 12
+        let st = s.breach[b + 3]
+        if st == 2.0 {
+            assert s.breach[b + 4] == 1.0
+            assert s.breach[b + 7] == 0.0
+            assert s.breach[b + 10] == 5.0
+            assert breach_well_placed(s.breach, k)
+            assert breach_clearance(s.breach, k) >= 3.19
+            let sz = s.breach[b + 6]
+            if sz > 1.4 {
+                n_rupt += 1
+                assert absf(sz - 1.55) < 0.0001
+            } else {
+                n_norm += 1
+                assert absf(sz - 1.16) < 0.0001
+            }
+        } else if st == 0.0 {
+            for j in 0..12 { assert s.breach[b + j] == 0.0 }
+        } else {
+            assert false
+        }
+    }
+    assert n_norm == 4 && n_rupt == 1
+
+    // After victory gameplay is frozen: hostile inputs change neither game nor breaches, the
+    // ambient stream keeps flowing, the swarm idles in hover mode.
+    let gd = digest_slice(s.game)
+    let bd = digest_slice(s.breach)
+    let s_before = zeros(N_RBC)
+    for c in 0..N_RBC { s_before[c] = s.rbc[c * 12 + 7] }
+    for _ in 0..60 {
+        let ph = s.play(1, 0)
+        assert ph == 1
+    }
+    assert digest_slice(s.game) == gd
+    assert digest_slice(s.breach) == bd
+    let moved: u64 = 0
+    for c in 0..N_RBC {
+        if absf(s.rbc[c * 12 + 7] - s_before[c]) > 0.01 { moved += 1 }
+    }
+    assert moved > 1500
+    assert swarm_modes_all(s.swarm, 0.0)
+}
+
+// ── 6. Lose condition ───────────────────────────────────────────────────────────────────────
+
+test "never holding loses: blood empties, breaches stay active, wave stays 1" {
+    let s = Sim.new(0x0DEAD111)
+    s.init()
+    let ended: u64 = 0
+    let i: u64 = 0
+    let bad: u64 = 0
+    let prev_blood: f32 = 100.0
+    while i < 7200 && ended == 0 {
+        let ph = s.play(0, 7)
+        if s.game[5] > prev_blood + 0.0001 { bad += 1 }
+        prev_blood = s.game[5]
+        if s.game[1] != 1.0 { bad += 1 }
+        if s.game[2] != 0.0 { bad += 1 }
+        if s.game[6] <= 0.0 { bad += 1 }
+        if ph != 0 { ended = i + 1 }
+        i += 1
+    }
+    assert ended > 0
+    assert ended < 4000
+    assert bad == 0
+    assert ended.to_f32() * DT > 46.0 && ended.to_f32() * DT < 52.0
+
+    assert s.game[0] == 2.0
+    assert s.game[1] == 1.0
+    assert s.game[2] == 0.0
+    assert s.game[5] == 0.0
+    assert s.game[7] == 0.0
+    assert s.game[8] == 2.0
+    assert s.game[11] == 2.0
+    assert s.game[3] == 1.0
+    assert s.game[12] == 1.0
+    assert s.game[15] == 2.0
+    assert s.game[10] == 2.0
+
+    // Wave 1's two breaches remain bleeding (state 1) with frozen nonzero leak and age.
+    assert count_state(s.breach, 1.0) == 2
+    assert count_state(s.breach, 2.0) == 0
+    for k in 0..2 {
+        let b = k * 12
+        assert s.breach[b + 3] == 1.0
+        assert s.breach[b + 4] == 0.0
+        assert s.breach[b + 7] > 0.5
+        assert s.breach[b + 5] > 40.0
+        assert s.breach[b + 10] == 1.0
+        assert breach_well_placed(s.breach, k)
+    }
+    assert s.breach[7] < breach_leak(1, 1.0, 0.0) + 0.0001
+
+    // Frozen after loss: even a valid hold/focus changes nothing; ambient stream continues.
+    let gd = digest_slice(s.game)
+    let bd = digest_slice(s.breach)
+    let s_before = zeros(N_RBC)
+    for c in 0..N_RBC { s_before[c] = s.rbc[c * 12 + 7] }
+    for _ in 0..120 {
+        let ph = s.play(1, 0)
+        assert ph == 2
+    }
+    assert digest_slice(s.game) == gd
+    assert digest_slice(s.breach) == bd
+    let moved: u64 = 0
+    for c in 0..N_RBC {
+        if absf(s.rbc[c * 12 + 7] - s_before[c]) > 0.01 { moved += 1 }
+    }
+    assert moved > 1400
+    assert swarm_modes_all(s.swarm, 0.0)
+    let glow = swarm_glow_avg(s.swarm)
+    assert glow < 0.4
+}
+
+// ── 7. Determinism ──────────────────────────────────────────────────────────────────────────
+
+test "seeded replay is deterministic and different seeds diverge" {
+    let a = Sim.new(0xD37E4111)
+    let b = Sim.new(0xD37E4111)
+    let c = Sim.new(0xD37E4112)
+    a.init()
+    b.init()
+    c.init()
+    assert a.digest() == b.digest()
+    assert a.digest() != c.digest()
+    // A short ambient attract sequence must also match run-for-run.
+    for _ in 0..45 {
+        a.ambient(0, 7, 1.0)
+        b.ambient(0, 7, 1.0)
+        c.ambient(0, 7, 1.0)
+    }
+    assert a.digest() == b.digest()
+    assert a.digest() != c.digest()
+    a.init()
+    b.init()
+    c.init()
+
+    let aax: f32 = 0.0
+    let aay: f32 = -0.1
+    let aaz: f32 = 1.0
+    let bax: f32 = 0.0
+    let bay: f32 = -0.1
+    let baz: f32 = 1.0
+    let cax: f32 = 0.0
+    let cay: f32 = -0.1
+    let caz: f32 = 1.0
+    let mismatch: u64 = 0
+    for t in 0..600 {
+        // Deterministic focus from breach data plus a deterministic input gap.
+        let fa = pick_focus(a.breach, aax, aay, aaz)
+        if fa < 7 {
+            let bi = fa.to_u64() * 12
+            aax = a.breach[bi]
+            aay = a.breach[bi + 1]
+            aaz = a.breach[bi + 2]
+        }
+        let fb = pick_focus(b.breach, bax, bay, baz)
+        if fb < 7 {
+            let bi = fb.to_u64() * 12
+            bax = b.breach[bi]
+            bay = b.breach[bi + 1]
+            baz = b.breach[bi + 2]
+        }
+        let fc = pick_focus(c.breach, cax, cay, caz)
+        if fc < 7 {
+            let bi = fc.to_u64() * 12
+            cax = c.breach[bi]
+            cay = c.breach[bi + 1]
+            caz = c.breach[bi + 2]
+        }
+        let hold = if t >= 100 && t < 112 { 0 } else { 1 }
+        a.play(hold, fa)
+        b.play(hold, fb)
+        c.play(hold, fc)
+        if t % 25 == 24 {
+            if a.digest() != b.digest() { mismatch += 1 }
+            if a.digest() == c.digest() { mismatch += 1 }
+        }
+    }
+    assert mismatch == 0
+    assert a.digest() == b.digest()
+    assert a.digest() != c.digest()
+    assert all_finite(a.rbc) && all_finite(a.plt) && all_finite(a.swarm)
+    assert all_finite(a.breach) && all_finite(a.game)
+    // Both same-seed runs progressed identically (seals happened by 10 s).
+    assert a.game[7] > 1.0
+    assert a.game[7] == b.game[7]
+    assert a.game[2] == b.game[2]
+
+    // Same seed with different inputs must diverge.
+    let d = Sim.new(0xD37E4111)
+    d.init()
+    let dax: f32 = 0.0
+    let day: f32 = -0.1
+    let daz: f32 = 1.0
+    for t in 0..600 {
+        let fd = pick_focus(d.breach, dax, day, daz)
+        if fd < 7 {
+            let bi = fd.to_u64() * 12
+            dax = d.breach[bi]
+            day = d.breach[bi + 1]
+            daz = d.breach[bi + 2]
+        }
+        d.play(0, fd)
+    }
+    assert d.digest() != a.digest()
+}
+
+// ── 8. Combo ────────────────────────────────────────────────────────────────────────────────
+
+test "combo chains quick seals, resets after 5.5 s, and keeps max combo" {
+    let s = Sim.new(0x0C0FFEE1)
+    s.init()
+    for _ in 0..54 { s.play(0, 7) }
+    assert s.breach[3] == 1.0
+
+    // Seal 1: first in this combo → ×1, base 145.
+    let t1 = seal_focus(mut s, 0)
+    assert t1 > 0
+    assert s.game[3] == 1.0
+    assert s.game[2] == 145.0
+    assert s.game[4] == 5.5
+    assert s.game[12] == 1.0
+
+    // Wait 5.6 s: the 5.5 s combo timer expires; the second breach spawns and leaks.
+    for _ in 0..336 { s.play(0, 7) }
+    assert s.game[4] == 0.0
+    assert s.game[10] == 2.0
+    assert s.breach[12 + 3] == 1.0
+    assert s.breach[12 + 4] == 0.0
+    assert s.game[5] > 80.0
+
+    // Seal 2 after the window → combo resets to 1, maxCombo stays 1, +145.
+    let t2 = seal_focus(mut s, 1)
+    assert t2 > 0
+    assert s.game[3] == 1.0
+    assert s.game[12] == 1.0
+    assert s.game[2] == 290.0
+    assert s.game[7] == 2.0
+    assert s.game[11] == 1.0
+    assert s.game[4] == 5.5
+
+    // Wave 2 begins after intermission; its first breach seals inside the window → ×2.
+    let guard: u64 = 0
+    while s.game[1] < 2.0 && guard < 400 {
+        s.play(0, 7)
+        guard += 1
+    }
+    assert s.game[1] == 2.0 && s.game[11] == 0.0 && s.game[15] == 3.0
+    let guard2: u64 = 0
+    while s.game[10] < 1.0 && guard2 < 200 {
+        s.play(0, 7)
+        guard2 += 1
+    }
+    assert s.game[10] == 1.0 && s.breach[3] == 1.0
+    let t3 = seal_focus(mut s, 0)
+    assert t3 > 0
+    assert s.game[3] == 2.0
+    assert s.game[12] == 2.0
+    assert s.game[2] == 290.0 + 376.0      // wave 2 base 188 × combo 2
+    assert s.game[7] == 3.0
+
+    // Wait 5.7 s: timer expires while wave-2 breaches 2 and 3 spawn and leak.
+    for _ in 0..342 { s.play(0, 7) }
+    assert s.game[4] == 0.0
+    assert s.game[10] == 3.0
+    assert s.game[5] > 60.0
+    let f = pick_focus(s.breach, 0.0, -0.1, 1.0)
+    assert f < 3 && f != 0
+    assert s.breach[f.to_u64() * 12 + 3] == 1.0
+    assert s.breach[f.to_u64() * 12 + 4] == 0.0
+
+    // Seal after expiry → combo back to 1, maxCombo preserved at 2, +188.
+    let t4 = seal_focus(mut s, f)
+    assert t4 > 0
+    assert s.game[3] == 1.0
+    assert s.game[12] == 2.0
+    assert s.game[2] == 854.0
+    assert s.game[7] == 4.0
+}
+
+// ── 9. Clot fill gating ─────────────────────────────────────────────────────────────────────
+
+test "clot fill is gated by hold, focus validity and mode" {
+    let s = Sim.new(0x6A7E0001)
+    s.init()
+    for _ in 0..54 { s.play(0, 7) }
+    assert s.breach[3] == 1.0
+
+    // hold=0, focus=active → no fill.
+    for _ in 0..20 { s.play(0, 0) }
+    assert s.breach[4] == 0.0
+    assert s.game[13] == 0.0 && s.game[14] == 0.0
+
+    // hold=1, focus=7 (none) → no fill.
+    for _ in 0..20 { s.play(1, 7) }
+    assert s.breach[4] == 0.0
+    assert s.game[13] == 7.0 && s.game[14] == 1.0
+
+    // hold=1, focus=6 (inactive slot) → no fill.
+    for _ in 0..20 { s.play(1, 6) }
+    assert s.breach[4] == 0.0
+    assert s.game[13] == 6.0 && s.game[14] == 1.0
+
+    // hold=1, focus out of range (>= 7) → no fill, echo clamped to 7.
+    for _ in 0..20 { s.play(1, 99) }
+    assert s.breach[4] == 0.0
+    assert s.game[13] == 7.0 && s.game[14] == 1.0
+
+    // mode=1 with hold=1 and active focus → no fill, game and breaches frozen.
+    let gd = digest_slice(s.game)
+    let bd = digest_slice(s.breach)
+    for _ in 0..20 { s.ambient(1, 0, 1.0) }
+    assert s.breach[4] == 0.0
+    assert digest_slice(s.game) == gd
+    assert digest_slice(s.breach) == bd
+
+    // Valid hold + active focus → clot rises exactly at the tuned rate.
+    for _ in 0..10 { s.play(1, 0) }
+    assert absf(s.breach[4] - 10.0 * DT * 0.52) < 0.0005
+    assert s.breach[3] == 1.0
+    assert s.game[13] == 0.0 && s.game[14] == 1.0
+
+    // mode=1 while clotting must not advance the clot either.
+    let clot_mid = s.breach[4]
+    let bd_mid = digest_slice(s.breach)
+    for _ in 0..15 { s.ambient(1, 0, 1.0) }
+    assert s.breach[4] == clot_mid
+    assert digest_slice(s.breach) == bd_mid
+
+    // Seal slot 0 by holding; second breach spawns at 3.51 s and stays at clot 0 unless focused.
+    let th = seal_focus(mut s, 0)
+    assert th > 0
+    assert s.breach[3] == 2.0
+    let guard: u64 = 0
+    while s.game[10] < 2.0 && guard < 100 {
+        s.play(0, 7)
+        guard += 1
+    }
+    assert s.game[10] == 2.0 && s.breach[12 + 3] == 1.0
+    assert s.breach[12 + 4] == 0.0
+    let score0 = s.game[2]
+    let blood0 = s.game[5]
+
+    // hold=1 on the SEALED slot must not fill the newly active slot 1.
+    for _ in 0..40 { s.play(1, 0) }
+    assert s.breach[3] == 2.0 && s.breach[4] == 1.0
+    assert s.breach[12 + 3] == 1.0
+    assert s.breach[12 + 4] == 0.0
+    assert s.game[7] == 1.0
+    assert s.game[2] == score0
+    assert s.game[5] < blood0        // slot 1 still leaks
+    assert s.game[13] == 0.0 && s.game[14] == 1.0
+
+    // Focusing the active slot 1 fills only it, leaving the sealed slot untouched.
+    for _ in 0..15 { s.play(1, 1) }
+    assert s.breach[12 + 4] > 0.12 && s.breach[12 + 4] < 0.14
+    assert s.breach[12 + 3] == 1.0
+    assert s.breach[4] == 1.0 && s.breach[3] == 2.0
+    assert s.game[13] == 1.0 && s.game[14] == 1.0
+}
+
+// ── 10. Focus echo ──────────────────────────────────────────────────────────────────────────
+
+test "focus and hold echoes report the last args, with 7 for none" {
+    let s = Sim.new(0xEC400001)
+    s.init()
+    assert s.game[13] == 7.0 && s.game[14] == 0.0
+
+    for k in 0..7 {
+        let h = k % 2
+        s.play(h.to_u32(), k.to_u32())
+        assert s.game[13] == k.to_f32()
+        assert s.game[14] == h.to_f32()
+    }
+    // focus >= 7 means none; large values clamp to 7. Hold normalizes to 0/1.
+    s.play(1, 7)
+    assert s.game[13] == 7.0 && s.game[14] == 1.0
+    s.play(0, 8)
+    assert s.game[13] == 7.0 && s.game[14] == 0.0
+    s.play(3, 255)
+    assert s.game[13] == 7.0 && s.game[14] == 1.0
+    s.play(1, 6)
+    assert s.game[13] == 6.0 && s.game[14] == 1.0
+    s.play(1, 0)
+    assert s.game[13] == 0.0 && s.game[14] == 1.0
+
+    // Attract mode ignores inputs entirely: echoes stay frozen.
+    let f_echo = s.game[13]
+    let h_echo = s.game[14]
+    for _ in 0..30 { s.ambient(1, 3, 1.0) }
+    assert s.game[13] == f_echo && s.game[14] == h_echo
+
+    // Echoes keep following args during play (and through invalid targets).
+    s.play(0, 4)
+    assert s.game[13] == 4.0 && s.game[14] == 0.0
+    s.play(1, 3)
+    assert s.game[13] == 3.0 && s.game[14] == 1.0
+}
+
+// ── 11. Swarm behavior ──────────────────────────────────────────────────────────────────────
+
+test "swarm hovers, streams to a valid breach, tightens on hold and returns on seal" {
+    let s = Sim.new(0x5A17A001)
+    s.init()
+
+    // Attract mode: hover cloud, mode 0, moderate glow.
+    for _ in 0..150 { s.ambient(0, 7, 1.0) }
+    assert all_finite(s.swarm)
+    assert swarm_modes_all(s.swarm, 0.0)
+    let hcx = swarm_centroid(s.swarm)
+    let hcd = std.f32.sqrt(hcx.0 * hcx.0 + (hcx.1 + 0.1) * (hcx.1 + 0.1) + (hcx.2 - 1.0) * (hcx.2 - 1.0))
+    assert hcd < 0.9
+    let hover_spread = swarm_spread(s.swarm, hcx.0, hcx.1, hcx.2)
+    assert hover_spread > 0.35 && hover_spread < 1.2
+    let hover_glow = swarm_glow_avg(s.swarm)
+    assert hover_glow > 0.12 && hover_glow < 0.33
+
+    // Play: wait for the first breach, then focus WITHOUT hold → stream into a loose cloud.
+    let guard: u64 = 0
+    while s.game[10] < 1.0 && guard < 100 {
+        s.play(0, 7)
+        guard += 1
+    }
+    assert s.game[10] == 1.0 && s.breach[3] == 1.0
+    let bx = s.breach[0]
+    let by = s.breach[1]
+    let bz = s.breach[2]
+    for _ in 0..90 { s.play(0, 0) }
+    assert all_finite(s.swarm)
+    assert swarm_modes_all(s.swarm, 1.0)
+    let lc = swarm_centroid(s.swarm)
+    let ld = std.f32.sqrt((lc.0 - bx) * (lc.0 - bx) + (lc.1 - by) * (lc.1 - by) + (lc.2 - bz) * (lc.2 - bz))
+    assert ld < 1.4
+    let loose_spread = swarm_spread(s.swarm, lc.0, lc.1, lc.2)
+    let loose_glow = swarm_glow_avg(s.swarm)
+    assert loose_glow > 0.38 && loose_glow < 0.7
+
+    // Hold: glow ramps up, cloud tightens around the breach.
+    for _ in 0..60 { s.play(1, 0) }
+    assert s.breach[3] == 1.0          // still clotting (0.52)
+    assert swarm_modes_all(s.swarm, 1.0)
+    let tc = swarm_centroid(s.swarm)
+    let td = std.f32.sqrt((tc.0 - bx) * (tc.0 - bx) + (tc.1 - by) * (tc.1 - by) + (tc.2 - bz) * (tc.2 - bz))
+    assert td < ld + 0.2
+    let tight_spread = swarm_spread(s.swarm, tc.0, tc.1, tc.2)
+    assert tight_spread < loose_spread * 0.72
+    let tight_glow = swarm_glow_avg(s.swarm)
+    assert tight_glow > 0.82 && tight_glow > loose_glow + 0.15
+
+    // Seal it; focus on the now-sealed slot is invalid even while hold is pressed → hover.
+    let tg: u64 = 0
+    while s.breach[3] == 1.0 && tg < 100 {
+        s.play(1, 0)
+        tg += 1
+    }
+    assert s.breach[3] == 2.0
+    let glow_sealed = swarm_glow_avg(s.swarm)
+    assert glow_sealed > 0.85
+    for _ in 0..20 { s.play(1, 0) }
+    assert swarm_modes_all(s.swarm, 0.0)
+    assert swarm_glow_avg(s.swarm) < glow_sealed - 0.12
+
+    // Long idle: cloud returns to the hover point and glow settles low.
+    for _ in 0..200 { s.play(0, 7) }
+    assert all_finite(s.swarm)
+    assert swarm_modes_all(s.swarm, 0.0)
+    let hc = swarm_centroid(s.swarm)
+    let hd = std.f32.sqrt(hc.0 * hc.0 + (hc.1 + 0.1) * (hc.1 + 0.1) + (hc.2 - 1.0) * (hc.2 - 1.0))
+    assert hd < 0.9
+    assert swarm_glow_avg(s.swarm) < 0.34
+}
+
+// ── 12. Flow profile, wrap and speed scaling ────────────────────────────────────────────────
+
+test "flow is faster in the stenosis and slower near the wall; wrap stays in bounds" {
+    // Shared geometry sanity: the stenosis around x = 2.5 is the narrowest section.
+    let r_sten = radius(2.5)
+    let r_wide = radius(-20.0)
+    assert r_sten < r_wide - 0.4
+    let f_sten = flow_from_radius(r_sten, 0.0)
+    let f_wide = flow_from_radius(r_wide, 0.0)
+    assert f_sten >= 23.0 && f_sten <= 24.2
+    assert f_wide >= 18.5 && f_wide <= 19.6
+    assert f_sten > f_wide + 3.0
+    // Wall drag: slower near the wall, symmetric in radial sign, always positive.
+    let f_wall = flow_from_radius(r_sten, 0.84)
+    assert f_wall < f_sten
+    assert f_wall >= 11.0 && f_wall <= 16.0
+    assert absf(flow_from_radius(r_sten, -0.5) - flow_from_radius(r_sten, 0.5)) < 0.0001
+    // Centre flow across the whole axial range stays in the 19–24 u/s band.
+    for k in 0..51 {
+        let x = -25.0 + k.to_f32()
+        let v = flow_from_radius(radius(x), 0.0)
+        assert v >= 18.9 && v <= 24.1
+    }
+
+    // A cell starting near -25.5 streams forward and wraps at >25.5 → -25.5.
+    let s = Sim.new(0xF00D0001)
+    s.init()
+    let start_s = s.rbc[7]
+    assert start_s < -24.0
+    let prev: f32 = start_s
+    let saw_wrap = false
+    let bad: u64 = 0
+    for _ in 0..600 {
+        s.ambient(0, 7, 1.0)
+        let cur = s.rbc[7]
+        let ds = cur - prev
+        if cur < -25.5 - 0.0005 || cur > 25.5 + 0.0005 { bad += 1 }
+        if ds < -25.0 {
+            saw_wrap = true
+            if cur > -25.5 + 0.6 { bad += 1 }
+        } else if ds < -0.0001 || ds > 0.6 {
+            bad += 1
+        }
+        prev = cur
+    }
+    assert bad == 0
+    assert saw_wrap
+    assert count_state(s.breach, 1.0) == 0
+}
+
+test "speed scales ambient flow and clot fill rate" {
+    // Ambient displacement scaling over 20 ticks (cell 0 stays clear of the wrap).
+    let a = Sim.new(0x5BEED001)
+    let b = Sim.new(0x5BEED001)
+    a.init()
+    b.init()
+    let s0 = a.rbc[7]
+    for _ in 0..20 { a.ambient(0, 7, 1.0) }
+    for _ in 0..20 { b.ambient(0, 7, 2.0) }
+    let da = a.rbc[7] - s0
+    let db = b.rbc[7] - s0
+    assert da > 1.0 && db > 2.5
+    assert db > da * 1.85 && db < da * 2.15
+
+    // Clot fill scaling: same spawn tick, then hold with speed 1 vs speed 2 (and clamped 0).
+    let c = Sim.new(0x5BEED002)
+    let d = Sim.new(0x5BEED002)
+    let e = Sim.new(0x5BEED002)
+    c.init()
+    d.init()
+    e.init()
+    for _ in 0..54 {
+        c.play(0, 7)
+        d.play(0, 7)
+        e.play(0, 7)
+    }
+    assert c.breach[3] == 1.0
+    for _ in 0..30 {
+        c.tick(0, 1, 0, 1.0)
+        d.tick(0, 1, 0, 2.0)
+        e.tick(0, 1, 0, 0.0)
+    }
+    let cc = c.breach[4]
+    let cd = d.breach[4]
+    let ce = e.breach[4]
+    assert absf(cc - 30.0 * DT * 0.52) < 0.0005
+    assert absf(cd - 30.0 * DT * 0.52 * 2.0) < 0.0008
+    assert cd > cc * 1.9
+    assert ce > 0.0
+    assert absf(ce - 30.0 * DT * 0.52 * 0.1) < 0.0005
+    assert ce < cc * 0.2
+    // All speeds stay finite and inside the tube.
+    assert count_ambient_bad(c.rbc, c.plt) == 0
+    assert count_ambient_bad(d.rbc, d.plt) == 0
+    assert count_ambient_bad(e.rbc, e.plt) == 0
+}

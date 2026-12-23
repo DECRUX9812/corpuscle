@@ -1,0 +1,259 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CORPUSCLE: SWARM — renderer probe</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #030106; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="../web/swarm-render.js"></script>
+<script>
+/* Local renderer probe: synthetic buffers matching swarm/ABI.md layouts, live streaming mock,
+ * preset game states. Not shipped; used by tests/render_probe.mjs (headless Chrome). */
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var TAU = Math.PI * 2;
+  function centerY(x) { return 1.10 * Math.sin(0.21 * x) + 0.45 * Math.sin(0.43 * x + 0.6); }
+  function centerZ(x) { return 0.70 * Math.sin(0.17 * x + 0.9); }
+  function radiusAt(x) { var d = (x - 2.5) / 4.2; return 4.15 - 0.85 * Math.exp(-d * d) + 0.25 * Math.sin(0.33 * x + 0.5); }
+  function tubePoint(x, rf, a, out) {
+    var r = radiusAt(x) * rf;
+    out[0] = x; out[1] = centerY(x) + r * Math.cos(a); out[2] = centerZ(x) + r * Math.sin(a);
+    return out;
+  }
+
+  var N_RBC = 1600, N_PLT = 220, N_SWARM = 32, N_BREACH = 7;
+  var rbc = new Float32Array(N_RBC * 12);
+  var plt = new Float32Array(N_PLT * 12);
+  var swarm = new Float32Array(N_SWARM * 8);
+  var breach = new Float32Array(N_BREACH * 12);
+  var count = { rbc: N_RBC, plt: N_PLT, swarm: N_SWARM, breach: N_BREACH };
+
+  var rs = 0x51a7beef;
+  function rnd() { rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0; return rs / 4294967296; }
+
+  var rbcD = [], pltD = [], swD = [], i;
+  for (i = 0; i < N_RBC; i++) rbcD.push({ s: rnd() * 51 - 25.5, ang: rnd() * TAU, radial: (rnd() * 2 - 1) * 0.84, phase: rnd() * TAU, tumble: 1.2 + rnd() * 4.5, shade: rnd(), size: 0.50 + 0.08 * rnd(), salt: rnd(), jit: 0.86 + rnd() * 0.28 });
+  for (i = 0; i < N_PLT; i++) pltD.push({ s: rnd() * 51 - 25.5, ang: rnd() * TAU, radial: (rnd() * 2 - 1) * 0.84, phase: rnd() * TAU, tumble: 0.8 + rnd() * 3.2, shade: rnd(), size: 0.22 + 0.08 * rnd(), salt: rnd(), jit: 0.8 + rnd() * 0.4 });
+  for (i = 0; i < N_SWARM; i++) swD.push({ phase: rnd() * TAU, size: 0.16 + 0.12 * rnd(), seed: rnd(), orb: 0.3 + 0.7 * rnd(), spd: 0.65 + rnd() * 0.8, tilt: rnd() * 2 - 1, incl: rnd() * TAU });
+
+  var tmp = [0, 0, 0];
+  function stepAmbientField(arr, desc, n, dt, baseSpeed) {
+    for (var k = 0; k < n; k++) {
+      var d = desc[k];
+      var r = radiusAt(d.s);
+      var v = baseSpeed * (3.72 / r) * (1.0 - 0.24 * Math.abs(d.radial)) * d.jit;
+      d.s += v * dt;
+      if (d.s > 25.5) d.s -= 51.0;
+      d.phase += d.tumble * dt;
+      tubePoint(d.s, d.radial, d.ang, tmp);
+      var o = k * 12;
+      arr[o] = tmp[0]; arr[o + 1] = tmp[1]; arr[o + 2] = tmp[2]; arr[o + 3] = d.phase;
+      arr[o + 4] = 0.03 + 0.32 * Math.min(1, v / 27);
+      arr[o + 5] = d.shade; arr[o + 6] = d.size;
+      arr[o + 7] = d.s; arr[o + 8] = d.ang; arr[o + 9] = d.radial; arr[o + 10] = Math.min(1, v / 27); arr[o + 11] = d.salt;
+    }
+  }
+
+  function breachPoint(s, af) {
+    var ang = af * Math.PI, r = radiusAt(s);
+    return [s, centerY(s) + r * Math.cos(ang), centerZ(s) + r * Math.sin(ang)];
+  }
+  function setBreach(idx, cfg) {
+    var o = idx * 12, p = cfg.state ? breachPoint(cfg.s, cfg.af) : [0, 0, 0];
+    breach[o] = p[0]; breach[o + 1] = p[1]; breach[o + 2] = p[2];
+    breach[o + 3] = cfg.state || 0;
+    breach[o + 4] = cfg.clot || 0;
+    breach[o + 5] = cfg.age || 0;
+    breach[o + 6] = cfg.size || 1;
+    breach[o + 7] = cfg.leak || 0;
+    breach[o + 8] = (cfg.af || 0.5) * Math.PI;
+    breach[o + 9] = cfg.s || 0;
+    breach[o + 10] = cfg.wave || 1;
+    breach[o + 11] = cfg.seed == null ? 0.5 : cfg.seed;
+  }
+
+  var state = { blood: 0.66, phase: 0, mode: 0, hold: 0, focus: 1, shake: 0, preset: 'play' };
+  var parOverride = null;
+  var simT = 0, sim = { ageDt: 1 };
+
+  var PRESETS = {
+    play: {
+      blood: 0.66, phase: 0, mode: 0, hold: 0, focus: 1,
+      breaches: [
+        { state: 1, s: -8.2, af: 0.30, clot: 0.0, age: 3.2, size: 1.0, leak: 1.7, seed: 0.12, wave: 2 },
+        { state: 1, s: -1.4, af: 0.64, clot: 0.56, age: 6.0, size: 1.05, leak: 0.9, seed: 0.37, wave: 2 },
+        { state: 2, s: 4.8, af: 0.34, clot: 1.0, age: 12.0, size: 1.0, leak: 0, seed: 0.55, wave: 1 },
+        { state: 0 },
+        { state: 1, s: 10.6, af: 0.72, clot: 0.10, age: 1.6, size: 1.55, leak: 2.7, seed: 0.81, wave: 5 },
+        { state: 2, s: -13.0, af: 0.40, clot: 1.0, age: 15.0, size: 1.0, leak: 0, seed: 0.27, wave: 1 },
+        { state: 0 }
+      ]
+    },
+    hold: {
+      blood: 0.62, phase: 0, mode: 0, hold: 1, focus: 1,
+      breaches: null
+    },
+    bleed: {
+      blood: 0.88, phase: 0, mode: 0, hold: 0, focus: 7,
+      breaches: [
+        { state: 1, s: -3.0, af: 0.62, clot: 0.0, age: 0.8, size: 1.0, leak: 1.4, seed: 0.21, wave: 1 },
+        { state: 1, s: 6.0, af: 0.36, clot: 0.22, age: 2.6, size: 1.04, leak: 1.2, seed: 0.63, wave: 1 },
+        { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }
+      ]
+    },
+    attract: {
+      blood: 1.0, phase: 0, mode: 1, hold: 0, focus: 7,
+      breaches: [{ state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }]
+    },
+    win: {
+      blood: 1.0, phase: 1, mode: 0, hold: 0, focus: 7,
+      breaches: [
+        { state: 0 },
+        { state: 2, s: -9.5, af: 0.36, clot: 1.0, age: 20, size: 1.0, seed: 0.18, wave: 5 },
+        { state: 2, s: -2.5, af: 0.64, clot: 1.0, age: 20, size: 1.0, seed: 0.42, wave: 5 },
+        { state: 2, s: 4.0, af: 0.30, clot: 1.0, age: 20, size: 1.08, seed: 0.66, wave: 5 },
+        { state: 2, s: 10.5, af: 0.66, clot: 1.0, age: 20, size: 1.55, seed: 0.83, wave: 5 },
+        { state: 0 }, { state: 0 }
+      ]
+    },
+    lose: {
+      blood: 0.05, phase: 2, mode: 0, hold: 0, focus: 7,
+      breaches: [
+        { state: 1, s: -7.0, af: 0.32, clot: 0.15, age: 8, size: 1.0, leak: 2.0, seed: 0.11, wave: 3 },
+        { state: 1, s: 0.5, af: 0.66, clot: 0.35, age: 9, size: 1.05, leak: 1.8, seed: 0.44, wave: 3 },
+        { state: 1, s: 8.0, af: 0.30, clot: 0.05, age: 5, size: 1.0, leak: 2.1, seed: 0.72, wave: 3 },
+        { state: 2, s: -13.0, af: 0.5, clot: 1.0, age: 30, size: 1.0, seed: 0.31, wave: 2 },
+        { state: 0 }, { state: 0 }, { state: 0 }
+      ]
+    }
+  };
+
+  function applyPreset(name) {
+    var P = PRESETS[name] || PRESETS.play;
+    state.preset = name;
+    state.blood = P.blood; state.phase = P.phase; state.mode = P.mode; state.hold = P.hold; state.focus = P.focus;
+    var br = P.breaches || (PRESETS.play.breaches);
+    for (var k = 0; k < N_BREACH; k++) setBreach(k, br[k] || { state: 0 });
+    if (name === 'hold') { state.hold = 1; state.focus = 1; state.blood = 0.62; }
+  }
+
+  var fixedFocus = null;
+  function stepSwarm(dt) {
+    var fx = 0.0, fy = -0.1, fz = 1.0, fv = false;
+    if (state.focus < 7 && breach[state.focus * 12 + 3] === 1) {
+      var o = state.focus * 12, bxx = breach[o], byy = breach[o + 1], bzz = breach[o + 2];
+      fx = bxx;
+      fy = byy + (centerY(bxx) - byy) * 0.22;
+      fz = bzz + (centerZ(bxx) - bzz) * 0.22;
+      fv = true;
+    }
+    for (var i = 0; i < N_SWARM; i++) {
+      var d = swD[i];
+      d.phase += dt * (fv ? (state.hold ? 2.7 : 1.5) : 0.75) * d.spd;
+      var R0 = fv ? (state.hold ? 0.62 : 0.98) * (0.25 + 0.75 * d.orb) : 1.15 * (0.35 + 0.65 * d.orb);
+      var ox = Math.cos(d.phase) * R0;
+      var oy = Math.sin(d.phase) * R0 * 0.58 + d.tilt * 0.26 * Math.sin(simT * 0.9 + d.seed * 20.0);
+      var oz = Math.sin(d.phase + d.incl) * R0 * 0.62;
+      var bx = fv ? fx + 0.2 : 0.0;
+      var by = fv ? fy + 0.22 : -0.1;
+      var bz = fv ? fz + 0.55 : 1.0;
+      var o2 = i * 8;
+      swarm[o2] = bx + ox; swarm[o2 + 1] = by + oy; swarm[o2 + 2] = bz + oz;
+      swarm[o2 + 3] = d.phase; swarm[o2 + 4] = d.size;
+      swarm[o2 + 5] = fv ? (state.hold ? 0.82 + 0.18 * Math.sin(simT * 9 + i * 1.3) : 0.45 + 0.15 * Math.sin(simT * 5 + i * 1.3)) : 0.22 + 0.12 * Math.sin(simT * 3.0 + i);
+      swarm[o2 + 6] = fv ? 1 : 0;
+      swarm[o2 + 7] = d.seed;
+    }
+  }
+
+  function stepSim(dt) {
+    simT += dt;
+    stepAmbientField(rbc, rbcD, N_RBC, dt, 20.0);
+    stepAmbientField(plt, pltD, N_PLT, dt, 18.0);
+    for (var b = 0; b < N_BREACH; b++) {
+      if (breach[b * 12 + 3] === 1) breach[b * 12 + 5] += dt;
+    }
+    stepSwarm(dt);
+  }
+
+  var canvas = document.getElementById('c');
+  var opts = { onReady: function (info) { window.__probeReady = true; }, debug: true };
+  if (q.get('hdr') === '0') opts.hdr = false;
+  if (q.get('msaa') != null) opts.msaa = parseInt(q.get('msaa'), 10) || 0;
+  if (q.get('bloom') != null) opts.bloom = parseFloat(q.get('bloom'));
+  if (q.get('hide')) opts.hide = q.get('hide');
+  var R = window.SwarmRenderer.create(canvas, opts);
+
+  applyPreset(q.get('preset') || 'play');
+  if (q.get('px') != null || q.get('py') != null) parOverride = { x: parseFloat(q.get('px') || '0'), y: parseFloat(q.get('py') || '0') };
+  if (q.get('focus') != null) state.focus = parseInt(q.get('focus'), 10);
+  if (q.get('hold') != null) state.hold = parseInt(q.get('hold'), 10) ? 1 : 0;
+  if (q.get('blood') != null) state.blood = parseFloat(q.get('blood'));
+  if (q.get('phase') != null) state.phase = parseInt(q.get('phase'), 10);
+  if (q.get('mode') != null) state.mode = parseInt(q.get('mode'), 10);
+  if (q.get('shake') != null) state.shake = parseFloat(q.get('shake'));
+
+  function buildFrame() {
+    var px, py;
+    if (parOverride) { px = parOverride.x; py = parOverride.y; }
+    else { px = 0.32 * Math.sin(simT * 0.31); py = 0.22 * Math.cos(simT * 0.23); }
+    return {
+      rbc: rbc, plt: plt, swarm: swarm, breach: breach, count: count,
+      parallax: { x: px, y: py },
+      hold: state.hold, focus: state.focus, blood: state.blood, phase: state.phase,
+      shake: state.shake, mode: state.mode
+    };
+  }
+
+  var frames = 0, fps = 0, fpsFrames = 0, lastFpsT = performance.now(), lastNow = 0, running = true;
+  function loop(now) {
+    if (!running) return;
+    requestAnimationFrame(loop);
+    var dt = lastNow ? Math.min(0.05, Math.max(0, (now - lastNow) / 1000)) : 0.016;
+    lastNow = now;
+    stepSim(dt);
+    R.render(buildFrame(), now);
+    frames++; fpsFrames++;
+    if (now - lastFpsT > 400) { fps = fpsFrames * 1000 / (now - lastFpsT); fpsFrames = 0; lastFpsT = now; }
+  }
+  requestAnimationFrame(loop);
+
+  window.__probe = {
+    R: R,
+    buffers: { rbc: rbc, plt: plt, swarm: swarm, breach: breach },
+    setPreset: function (name, extra) {
+      applyPreset(name);
+      if (extra) {
+        if (extra.focus != null) state.focus = extra.focus;
+        if (extra.hold != null) state.hold = extra.hold;
+        if (extra.blood != null) state.blood = extra.blood;
+        if (extra.phase != null) state.phase = extra.phase;
+        if (extra.mode != null) state.mode = extra.mode;
+        if (extra.shake != null) state.shake = extra.shake;
+      }
+    },
+    set: function (o) {
+      if (o.parallax) parOverride = o.parallax;
+      ['focus', 'hold', 'blood', 'phase', 'mode', 'shake'].forEach(function (k) { if (o[k] != null) state[k] = o[k]; });
+    },
+    setBreach: setBreach,
+    stats: function () {
+      return {
+        fps: fps, frames: frames, info: R.info, ok: R.ok,
+        canvas: [canvas.width, canvas.height], client: [canvas.clientWidth, canvas.clientHeight],
+        project0: R.project(breach[0], breach[1], breach[2]),
+        projectCenter: R.project(0, 0, 0),
+        projectBehind: R.project(0, 2.2, 400)
+      };
+    }
+  };
+})();
+</script>
+</body>
+</html>

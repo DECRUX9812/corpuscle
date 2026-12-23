@@ -1,0 +1,700 @@
+namespace swarm
+
+// CORPUSCLE: SWARM — Blood simulation core (contract: swarm/ABI.md).
+//
+// Everything lives in the host-owned slices handed to swarm_init / swarm_step. There are no
+// hidden globals and no randomness beyond the fixed hash of (seed, indices). The module is
+// deterministic for a given seed and sequence of inputs, and freestanding wasm32.
+//
+// Buffer layouts (f32):
+//   rbc    1600 x 12  [x,y,z, phase, stretch, shade, size, s, angle, radial, speedNorm, salt]
+//   plt     220 x 12  same layout as rbc, smaller size, streams through the lumen
+//   swarm    32 x 8   [x,y,z, phase, size, glow, mode, seed]
+//   breach    7 x 12  [x,y,z, state, clot, age, size, leak, angle, s, wave, seed]
+//   game     16       [phase, wave, score, combo, comboTimer, blood, elapsed, sealedTotal,
+//                      activeBleedingCount, waveClock, waveSpawned, waveState, maxCombo,
+//                      focus, hold, waveCount]
+
+pub const N_RBC: u64 = 1600
+pub const N_PLT: u64 = 220
+pub const N_SWARM: u64 = 32
+pub const N_BREACH: u64 = 7
+pub const GAME_N: u64 = 16
+
+pub const DT: f32 = 0.016666668
+pub const TAU: f32 = 6.2831855
+pub const PI: f32 = 3.1415927
+
+const X_MIN: f32 = -25.5
+const X_MAX: f32 = 25.5
+const X_SPAN: f32 = 51.0
+// Tolerance so accumulated f32 clocks hit nominal tick deadlines (0.9 s = tick 54, 2.2 s = 132).
+const CLOCK_EPS: f32 = 0.00002
+
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+@overflow(wrap)
+fn hash32(a: u32, b: u32, c: u32) -> u32 {
+    let h: u32 = a * 0x9e3779b1 ^ b * 0x85ebca77 ^ c * 0xc2b2ae3d
+    h = h ^ (h >> 16)
+    h = h * 0x7feb352d
+    h = h ^ (h >> 15)
+    h = h * 0x846ca68b
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+fn rand01(seed: u32, a: u32, b: u32) -> f32 {
+    let h = hash32(seed, a, b)
+    (h >> 8).to_f32() / 16777216.0
+}
+
+// ── Shared tube geometry (mirrors web/swarm-render.js and ABI.md) ───────────────────────────
+
+fn center_y(x: f32) -> f32 {
+    1.10 * std.f32.sin(0.21 * x) + 0.45 * std.f32.sin(0.43 * x + 0.6)
+}
+
+fn center_z(x: f32) -> f32 {
+    0.70 * std.f32.sin(0.17 * x + 0.9)
+}
+
+fn radius(x: f32) -> f32 {
+    let d = (x - 2.5) / 4.2
+    4.15 - 0.85 * std.f32.exp(-(d * d)) + 0.25 * std.f32.sin(0.33 * x + 0.5)
+}
+
+/// World position for a point at x along the tube, radial fraction and angle around the cross-
+/// section: ( x, center_y + radius*radial*cos(angle), center_z + radius*radial*sin(angle) ).
+fn tube_point(x: f32, radial: f32, angle: f32) -> (f32, f32, f32) {
+    let r = radius(x)
+    (
+        x,
+        center_y(x) + r * radial * std.f32.cos(angle),
+        center_z(x) + r * radial * std.f32.sin(angle),
+    )
+}
+
+// ── Ambient bloodstream ─────────────────────────────────────────────────────────────────────
+
+/// Flow speed (world u/s at speed=1) for a given local radius and radial fraction.
+/// 19–24 u/s at the axis, faster through the stenosis, slower near the wall (~12–15 u/s).
+fn flow_from_radius(r: f32, radial: f32) -> f32 {
+    let sten = fclamp((4.15 - r) / 0.61, 0.0, 1.0)
+    let centre = 19.0 + 5.0 * sten
+    let q = fclamp(radial / 0.84, -1.0, 1.0)
+    centre * (1.0 - 0.38 * q * q)
+}
+
+/// Seeds one ambient cell population (RBC or ambient platelets). Stratified along x so the
+/// stream is evenly populated from the first frame, with static shade / size / salt per cell.
+fn init_cells(mut cells: [f32], seed: u32, lane: u32, size_lo: f32, size_hi: f32) {
+    let n = cells.len() / 12
+    for i in 0..n {
+        let b = i * 12
+        let iu = i.to_u32()
+        let salt = rand01(seed, iu, lane)
+        let frac = (iu.to_f32() + rand01(seed, iu, lane + 1)) / n.to_f32()
+        let s = X_MIN + frac * X_SPAN
+        let angle = rand01(seed, iu, lane + 2) * TAU
+        let radial = (rand01(seed, iu, lane + 3) * 2.0 - 1.0) * 0.84
+        let shade = rand01(seed, iu, lane + 4)
+        let size = size_lo + (size_hi - size_lo) * rand01(seed, iu, lane + 5)
+        let phase = rand01(seed, iu, lane + 6) * TAU
+        let sn = fclamp(flow_from_radius(radius(s), radial) / 24.0, 0.0, 1.0)
+        let (x, y, z) = tube_point(s, radial, angle)
+        cells[b] = x
+        cells[b + 1] = y
+        cells[b + 2] = z
+        cells[b + 3] = phase
+        cells[b + 4] = 0.04 + 0.30 * sn
+        cells[b + 5] = shade
+        cells[b + 6] = size
+        cells[b + 7] = s
+        cells[b + 8] = angle
+        cells[b + 9] = radial
+        cells[b + 10] = sn
+        cells[b + 11] = salt
+    }
+}
+
+/// Advances every ambient cell: advect with the local speed, wrap at +25.5 → -25.5, drift
+/// gently around the tube, tumble and stretch with speed, and rewrite world (x, y, z).
+fn stream_cells(mut cells: [f32], sp: f32) {
+    let n = cells.len() / 12
+    for i in 0..n {
+        let b = i * 12
+        let sn = cells[b + 10]
+        let radial = cells[b + 9]
+        let salt = cells[b + 11]
+        let s = cells[b + 7]
+        let angle = cells[b + 8]
+        let ns = s + sn * 24.0 * sp * DT
+        if ns > X_MAX {
+            ns -= X_SPAN
+        }
+        let nang = angle + (0.28 + 0.50 * salt) * DT
+        if nang >= TAU {
+            nang -= TAU
+        }
+        let phase = cells[b + 3] + (1.2 + 2.4 * sn + 0.8 * salt) * DT
+        if phase >= TAU {
+            phase -= TAU
+        }
+        let r = radius(ns)
+        let cy = center_y(ns)
+        let cz = center_z(ns)
+        let ca = std.f32.cos(nang)
+        let sa = std.f32.sin(nang)
+        let target_stretch = 0.04 + 0.30 * sn
+        let stretch = cells[b + 4] + (target_stretch - cells[b + 4]) * 0.12
+        cells[b] = ns
+        cells[b + 1] = cy + r * radial * ca
+        cells[b + 2] = cz + r * radial * sa
+        cells[b + 3] = phase
+        cells[b + 4] = fclamp(stretch, 0.03, 0.35)
+        cells[b + 7] = ns
+        cells[b + 8] = nang
+        cells[b + 10] = fclamp(flow_from_radius(r, radial) / 24.0, 0.0, 1.0)
+    }
+}
+
+// ── Player swarm (32 gold platelets) ────────────────────────────────────────────────────────
+
+fn init_swarm(seed: u32, mut swarm: [f32]) {
+    let n = swarm.len() / 8
+    for i in 0..n {
+        let b = i * 8
+        let iu = i.to_u32()
+        let sd = rand01(seed, iu, 0x501)
+        let size = 0.16 + 0.12 * rand01(seed, iu, 0x502)
+        let phase = rand01(seed, iu, 0x503) * TAU
+        let a = phase + sd * TAU
+        let rr = 0.55 + 0.45 * sd
+        let ox = std.f32.cos(a) * rr * 1.18
+        let oy = std.f32.sin(a) * rr * 0.62
+        let oz = std.f32.sin(a * 2.0 + sd * 7.0) * 0.62
+        swarm[b] = ox
+        swarm[b + 1] = -0.1 + oy
+        swarm[b + 2] = 1.0 + oz
+        swarm[b + 3] = phase
+        swarm[b + 4] = size
+        swarm[b + 5] = 0.15 + 0.12 * sd
+        swarm[b + 6] = 0.0
+        swarm[b + 7] = sd
+    }
+}
+
+/// Advances the 32 player platelets. With no valid focus they orbit a loose cloud around the
+/// hover point (0, -0.1, 1.0). With a valid focus they stream to an orbiting cloud just inside
+/// the breach; holding eases faster, ramps glow up and tightens the cloud around the breach.
+priv fn update_swarm(
+    focus: u64,
+    valid: bool,
+    holding: bool,
+    mut swarm: [f32],
+    breach: [f32],
+) {
+    let n = swarm.len() / 8
+    let n_breach = breach.len() / 12
+
+    // Cloud frame: base point, three orthonormal-ish axes, per-axis amplitude.
+    let bx: f32 = 0.0
+    let by: f32 = -0.1
+    let bz: f32 = 1.0
+    let e1x: f32 = 1.0
+    let e1y: f32 = 0.0
+    let e1z: f32 = 0.0
+    let e2x: f32 = 0.0
+    let e2y: f32 = 1.0
+    let e2z: f32 = 0.0
+    let e3x: f32 = 0.0
+    let e3y: f32 = 0.0
+    let e3z: f32 = 1.0
+    let s1: f32 = 1.18
+    let s2: f32 = 0.62
+    let s3: f32 = 0.62
+    let ease: f32 = 2.4
+    let glow_base: f32 = 0.15
+    let glow_span: f32 = 0.12
+    let glow_ease: f32 = 3.0
+    let orbit_rate: f32 = 0.95
+    let stream_mode: f32 = 0.0
+
+    if valid && focus < n_breach {
+        let b = focus * 12
+        let px = breach[b]
+        let py = breach[b + 1]
+        let pz = breach[b + 2]
+        let sx = breach[b + 9]
+        let cx = sx
+        let cy = center_y(sx)
+        let cz = center_z(sx)
+        // Outward wall normal (lumen → breach) and the point slightly inside the wall.
+        let dx = cx - px
+        let dy = cy - py
+        let dz = cz - pz
+        let len = fmax(std.f32.sqrt(dx * dx + dy * dy + dz * dz), 0.001)
+        let nx = -dx / len
+        let ny = -dy / len
+        let nz = -dz / len
+        bx = px + dx * 0.16
+        by = py + dy * 0.16
+        bz = pz + dz * 0.16
+        // Tangent basis: e1 = normalize(cross(up, n)), e2 = cross(n, e1).
+        let l1 = std.f32.sqrt(nz * nz + nx * nx)
+        if l1 > 0.001 {
+            e1x = nz / l1
+            e1y = 0.0
+            e1z = -nx / l1
+        } else {
+            e1x = 1.0
+            e1y = 0.0
+            e1z = 0.0
+        }
+        e2x = ny * e1z - nz * e1y
+        e2y = nz * e1x - nx * e1z
+        e2z = nx * e1y - ny * e1x
+        e3x = nx
+        e3y = ny
+        e3z = nz
+        if holding {
+            s1 = 0.30
+            s2 = 0.30
+            s3 = 0.105
+            ease = 7.0
+            glow_base = 0.88
+            glow_span = 0.12
+            glow_ease = 9.0
+            orbit_rate = 2.6
+        } else {
+            s1 = 0.72
+            s2 = 0.72
+            s3 = 0.252
+            ease = 4.0
+            glow_base = 0.42
+            glow_span = 0.20
+            glow_ease = 4.5
+            orbit_rate = 1.8
+        }
+        stream_mode = 1.0
+    }
+
+    let ease_a = 1.0 - std.f32.exp(-ease * DT)
+    let glow_a = 1.0 - std.f32.exp(-glow_ease * DT)
+
+    for i in 0..n {
+        let b = i * 8
+        let sd = swarm[b + 7]
+        let phase = swarm[b + 3] + orbit_rate * (0.75 + 0.5 * sd) * DT
+        if phase >= TAU {
+            phase -= TAU
+        }
+        let a = phase + sd * TAU
+        let rr = 0.55 + 0.45 * sd
+        let ox = std.f32.cos(a) * rr * s1
+        let oy = std.f32.sin(a) * rr * s2
+        let oz = std.f32.sin(a * 2.0 + sd * 7.0) * s3
+        let wx = bx + e1x * ox + e2x * oy + e3x * oz
+        let wy = by + e1y * ox + e2y * oy + e3y * oz
+        let wz = bz + e1z * ox + e2z * oy + e3z * oz
+        let x = swarm[b] + (wx - swarm[b]) * ease_a
+        let y = swarm[b + 1] + (wy - swarm[b + 1]) * ease_a
+        let z = swarm[b + 2] + (wz - swarm[b + 2]) * ease_a
+        let glow_target = glow_base + glow_span * sd
+        let glow = swarm[b + 5] + (glow_target - swarm[b + 5]) * glow_a
+        swarm[b] = x
+        swarm[b + 1] = y
+        swarm[b + 2] = z
+        swarm[b + 3] = phase
+        swarm[b + 5] = fclamp(glow, 0.0, 1.0)
+        swarm[b + 6] = stream_mode
+    }
+}
+
+// ── Game rules ──────────────────────────────────────────────────────────────────────────────
+
+/// Breaches required to clear each wave 1..5 (total 18).
+fn wave_count(wave: u32) -> u32 {
+    if wave == 1 { 2 } else if wave == 2 { 3 } else if wave == 3 { 4 } else if wave == 4 { 4 } else { 5 }
+}
+
+fn spawn_interval(wave: u32) -> f32 {
+    fmax(1.8, 2.75 - 0.14 * wave.to_f32())
+}
+
+/// Fixed hash of (seed, wave, spawn index, attempt, lane) for breach candidate placement.
+@overflow(wrap)
+fn spawn_rand(seed: u32, wave: u32, idx: u32, attempt: u32, lane: u32) -> f32 {
+    let key = seed ^ (wave * 0x9e3779b1) ^ (idx * 0x85ebca77) ^ (attempt * 0xc2b2ae3d)
+    let h = hash32(key, lane * 0x27d4eb2f + 0x165667b1, 0x51a77e11)
+    (h >> 8).to_f32() / 16777216.0
+}
+
+/// Picks a camera-facing wall point for a new breach. Tries 8 deterministic hashed candidates
+/// in [-13.5, 13.5] x [0.12π, 0.88π] and takes the first at least 3.2 world units from every
+/// active/sealed breach; if none qualify, takes the candidate with the largest clearance.
+fn spawn_pos(seed: u32, wave: u32, idx: u32, breach: [f32]) -> (f32, f32, f32, f32, f32) {
+    let n = breach.len() / 12
+    let found = false
+    let fx: f32 = 0.0
+    let fy: f32 = 0.0
+    let fz: f32 = 0.0
+    let fang: f32 = 0.0
+    let fs: f32 = 0.0
+    let have_fb = false
+    let bx: f32 = 0.0
+    let by: f32 = 0.0
+    let bz: f32 = 0.0
+    let bang: f32 = 0.0
+    let bs: f32 = 0.0
+    let fb_d: f32 = -1.0
+    for a in 0..8 {
+        let attempt = a.to_u32()
+        let sx = -13.5 + 27.0 * spawn_rand(seed, wave, idx, attempt, 1)
+        let angle = (0.12 + 0.76 * spawn_rand(seed, wave, idx, attempt, 2)) * PI
+        let (px, py, pz) = tube_point(sx, 1.0, angle)
+        let md: f32 = 1000000.0
+        for j in 0..n {
+            let bj = j * 12
+            if breach[bj + 3] > 0.5 {
+                let dx = breach[bj] - px
+                let dy = breach[bj + 1] - py
+                let dz = breach[bj + 2] - pz
+                let d = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+                if d < md {
+                    md = d
+                }
+            }
+        }
+        if !have_fb || md > fb_d {
+            have_fb = true
+            fb_d = md
+            bx = px
+            by = py
+            bz = pz
+            bang = angle
+            bs = sx
+        }
+        if !found && md >= 3.2 {
+            found = true
+            fx = px
+            fy = py
+            fz = pz
+            fang = angle
+            fs = sx
+        }
+    }
+    if found {
+        (fx, fy, fz, fang, fs)
+    } else {
+        (bx, by, bz, bang, bs)
+    }
+}
+
+/// First inactive slot (state 0); returns n_breach when all 7 slots are occupied.
+fn free_slot(breach: [f32]) -> u64 {
+    let n = breach.len() / 12
+    for i in 0..n {
+        if breach[i * 12 + 3] < 0.5 {
+            return i
+        }
+    }
+    n
+}
+
+fn spawn_breach(seed: u32, wave: u32, idx: u32, slot: u64, mut breach: [f32]) {
+    let (px, py, pz, angle, sx) = spawn_pos(seed, wave, idx, breach)
+    let wave_f = wave.to_f32()
+    let base_size = 1.0 + 0.04 * (wave_f - 1.0)
+    let is_rupture = wave == 5 && idx == 4
+    let size = if is_rupture { 1.55 } else { base_size }
+    let b = slot * 12
+    breach[b] = px
+    breach[b + 1] = py
+    breach[b + 2] = pz
+    breach[b + 3] = 1.0
+    breach[b + 4] = 0.0
+    breach[b + 5] = 0.0
+    breach[b + 6] = size
+    breach[b + 7] = 0.0
+    breach[b + 8] = angle
+    breach[b + 9] = sx
+    breach[b + 10] = wave_f
+    breach[b + 11] = spawn_rand(seed, wave, idx, 7, 3)
+}
+
+fn breach_leak(wave: u32, size: f32, clot: f32) -> f32 {
+    (0.95 + 0.14 * wave.to_f32())
+        * (0.25 + 0.75 * (1.0 - clot))
+        * (1.0 + 0.55 * (size - 1.0))
+}
+
+fn score_base(wave: u32, size: f32) -> f32 {
+    110.0 + 35.0 * wave.to_f32() + 200.0 * (size - 1.0)
+}
+
+// ── World operations ────────────────────────────────────────────────────────────────────────
+
+fn init_world(
+    seed: u32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut swarm: [f32],
+    mut breach: [f32],
+    mut game: [f32],
+) {
+    for x in mut rbc { x = 0.0 }
+    for x in mut plt { x = 0.0 }
+    for x in mut swarm { x = 0.0 }
+    for x in mut breach { x = 0.0 }
+    for x in mut game { x = 0.0 }
+
+    init_cells(mut rbc, seed, 0x100, 0.50, 0.58)
+    init_cells(mut plt, seed, 0x200, 0.22, 0.30)
+    init_swarm(seed, mut swarm)
+
+    game[0] = 0.0   // phase: playing
+    game[1] = 1.0   // wave
+    game[2] = 0.0   // score
+    game[3] = 1.0   // combo
+    game[4] = 0.0   // combo timer
+    game[5] = 100.0 // blood
+    game[6] = 0.0   // elapsed
+    game[7] = 0.0   // sealedTotal
+    game[8] = 0.0   // activeBleedingCount
+    game[9] = 0.0   // waveClock
+    game[10] = 0.0  // waveSpawned
+    game[11] = 0.0  // waveState
+    game[12] = 1.0  // maxCombo
+    game[13] = 7.0  // focus echo (none)
+    game[14] = 0.0  // hold echo
+    game[15] = wave_count(1).to_f32()
+}
+
+fn step_world(
+    seed: u32,
+    _step: u32,
+    mode: u32,
+    hold: u32,
+    focus: u32,
+    speed: f32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut swarm: [f32],
+    mut breach: [f32],
+    mut game: [f32],
+) -> u32 {
+    let sp = fclamp(speed, 0.1, 3.0)
+
+    // 1. Ambient flow always runs: play, intermission, win, lose, attract mode.
+    stream_cells(mut rbc, sp)
+    stream_cells(mut plt, sp)
+
+    // 2. Attract mode (or anything other than a normal tick): only hover the swarm.
+    //    Waves, leaks, breaches, scores, focus/hold and game are left untouched.
+    if mode != 0 {
+        update_swarm(N_BREACH, false, false, mut swarm, breach)
+        return game[0].to_u32()
+    }
+
+    // 3. Finished games freeze their gameplay state; only the bloodstream and swarm idle.
+    if game[0].to_u32() != 0 {
+        update_swarm(N_BREACH, false, false, mut swarm, breach)
+        return game[0].to_u32()
+    }
+
+    let n_breach = breach.len() / 12
+    let wave = game[1].to_u32()
+    let score = game[2]
+    let combo = game[3]
+    let comboTimer = game[4]
+    let blood = game[5]
+    let elapsed = game[6]
+    let sealedTotal = game[7]
+    let activeBleeding = game[8]
+    let waveClock = game[9]
+    let waveSpawned = game[10].to_u32()
+    let waveState = game[11].to_u32()
+    let maxCombo = game[12]
+    let waveCount = game[15].to_u32()
+
+    let fi = if focus < n_breach.to_u32() { focus.to_u64() } else { n_breach }
+    let hold_on = hold != 0
+    let holding = false
+    if hold_on {
+        if fi < n_breach {
+            if breach[fi * 12 + 3] == 1.0 {
+                holding = true
+            }
+        }
+    }
+
+    // ── Wave clock: spawning / intermission ──
+    if waveState == 0 {
+        waveClock = waveClock + DT
+        if waveSpawned < waveCount {
+            let threshold = 0.9 + waveSpawned.to_f32() * spawn_interval(wave)
+            if waveClock + CLOCK_EPS >= threshold {
+                let slot = free_slot(breach)
+                if slot < n_breach {
+                    spawn_breach(seed, wave, waveSpawned, slot, mut breach)
+                    waveSpawned += 1
+                    activeBleeding += 1.0
+                }
+            }
+        }
+    } else if waveState == 1 {
+        waveClock = waveClock + DT
+        if waveClock + CLOCK_EPS >= 2.2 {
+            wave += 1
+            if wave > 5 {
+                wave = 5
+            }
+            waveSpawned = 0
+            waveClock = 0.0
+            waveState = 0
+            waveCount = wave_count(wave)
+            blood = fmin(100.0, blood + 7.0)
+            for x in mut breach {
+                x = 0.0
+            }
+        }
+    }
+
+    // ── Combo timer ageing ──
+    if comboTimer > 0.0 {
+        comboTimer = fmax(0.0, comboTimer - DT)
+    }
+
+    // ── Clot fill while holding on a valid focus ──
+    if holding {
+        let b = fi * 12
+        let sz = breach[b + 6]
+        let nc = breach[b + 4] + DT * 0.52 * sp / fmax(sz, 0.6)
+        if nc >= 1.0 {
+            breach[b + 4] = 1.0
+            breach[b + 3] = 2.0
+            breach[b + 7] = 0.0
+            sealedTotal += 1.0
+            activeBleeding -= 1.0
+            if comboTimer > 0.0 {
+                combo = fmin(5.0, combo + 1.0)
+            } else {
+                combo = 1.0
+            }
+            comboTimer = 5.5
+            if combo > maxCombo {
+                maxCombo = combo
+            }
+            score += std.f32.round(score_base(wave, sz) * combo)
+        } else {
+            breach[b + 4] = nc
+        }
+    }
+
+    // ── Leak and age for every active breach ──
+    for i in 0..n_breach {
+        let b = i * 12
+        let st = breach[b + 3]
+        if st == 1.0 {
+            let lk = breach_leak(wave, breach[b + 6], breach[b + 4])
+            breach[b + 7] = lk
+            blood -= lk * DT
+            breach[b + 5] += DT
+        } else if st == 2.0 {
+            breach[b + 7] = 0.0
+        }
+    }
+    blood = fclamp(blood, 0.0, 100.0)
+
+    // ── Lose / win / wave clear ──
+    if blood <= 0.0 {
+        blood = 0.0
+        game[0] = 2.0
+        waveState = 2
+    } else if waveState == 0 && waveSpawned >= waveCount && activeBleeding <= 0.0 {
+        if wave == 5 {
+            game[0] = 1.0
+            waveState = 2
+        } else {
+            waveState = 1
+            waveClock = 0.0
+        }
+    }
+    elapsed += DT
+
+    // ── Swarm responds to the breach state after this tick ──
+    let post_valid = false
+    if fi < n_breach {
+        if breach[fi * 12 + 3] == 1.0 {
+            post_valid = true
+        }
+    }
+    if game[0].to_u32() == 0 {
+        update_swarm(fi, post_valid, hold_on && post_valid, mut swarm, breach)
+    } else {
+        update_swarm(N_BREACH, false, false, mut swarm, breach)
+    }
+
+    // ── Write game state back ──
+    game[1] = wave.to_f32()
+    game[2] = score
+    game[3] = combo
+    game[4] = comboTimer
+    game[5] = blood
+    game[6] = elapsed
+    game[7] = sealedTotal
+    game[8] = activeBleeding
+    game[9] = waveClock
+    game[10] = waveSpawned.to_f32()
+    game[11] = waveState.to_f32()
+    game[12] = maxCombo
+    if fi < n_breach {
+        game[13] = fi.to_f32()
+    } else {
+        game[13] = 7.0
+    }
+    if hold_on {
+        game[14] = 1.0
+    } else {
+        game[14] = 0.0
+    }
+    game[15] = waveCount.to_f32()
+    game[0].to_u32()
+}
+
+// ── WebAssembly ABI exports ─────────────────────────────────────────────────────────────────
+// Slices cross as (pointer, length: u32). No imports; the host owns all buffers.
+
+@export("swarm_init")
+pub fn export_init(
+    seed: u32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut swarm: [f32],
+    mut breach: [f32],
+    mut game: [f32],
+) -> u32 {
+    init_world(seed, mut rbc, mut plt, mut swarm, mut breach, mut game)
+    game[0].to_u32()
+}
+
+@export("swarm_step")
+pub fn export_step(
+    seed: u32,
+    step: u32,
+    mode: u32,
+    hold: u32,
+    focus: u32,
+    speed: f32,
+    mut rbc: [f32],
+    mut plt: [f32],
+    mut swarm: [f32],
+    mut breach: [f32],
+    mut game: [f32],
+) -> u32 {
+    step_world(seed, step, mode, hold, focus, speed, mut rbc, mut plt, mut swarm, mut breach, mut game)
+}

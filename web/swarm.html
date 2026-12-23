@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CORPUSCLE: SWARM — a 3D blood game written in Blood</title>
+<meta name="description" content="CORPUSCLE: SWARM — command 32 gold platelets inside a curved capillary. Aim at bleeding breaches, hold to stream your swarm in and build clots, and seal five waves before the blood runs out. A 3D blood game written in Blood, offline in one HTML file.">
+<meta name="theme-color" content="#100515">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23170a1d'/%3E%3Cpath d='M32 9C32 9 14 30 14 42a18 18 0 0 0 36 0C50 30 32 9 32 9Z' fill='%23d9324a'/%3E%3Ccircle cx='41' cy='19' r='5' fill='%23ffd075'/%3E%3Ccircle cx='23' cy='16' r='3' fill='%23ffd075'/%3E%3Ccircle cx='48' cy='33' r='2.6' fill='%23ffd075'/%3E%3C/svg%3E">
+<style>__SWARM_CSS__</style>
+</head>
+<body data-screen="boot">
+
+<!-- ── 3D scene ────────────────────────────────────────────────────────────── -->
+<div id="scene">
+  <canvas id="swarm-canvas" aria-label="A curved translucent capillary in deep aubergine plasma. Red blood cells stream through the lumen, gold platelets drift, and a swarm of 32 glowing gold platelets hovers near the camera. Breaches tear open on the near wall."></canvas>
+  <div id="danger-vignette" aria-hidden="true"></div>
+  <div id="seal-flash" aria-hidden="true"></div>
+</div>
+
+<!-- ── Always-reachable corner controls ───────────────────────────────────── -->
+<div id="top-actions">
+  <button id="btn-mute" class="icon-btn" type="button" aria-pressed="false" aria-label="Mute audio" title="Mute audio (M)">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 9.4h3.2L12 5.4v13.2L7.2 14.6H4z"/>
+      <g class="ico-waves"><path d="M15.4 9.1a4.1 4.1 0 0 1 0 5.8"/><path d="M17.9 6.6a7.6 7.6 0 0 1 0 10.8"/></g>
+      <g class="ico-x"><path d="M15.4 9.4l4.8 5.2"/><path d="M20.2 9.4l-4.8 5.2"/></g>
+    </svg>
+  </button>
+  <button id="btn-pause" class="icon-btn" type="button" aria-label="Pause" title="Pause (P)" hidden>
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M8.6 5.8v12.4M15.4 5.8v12.4"/>
+    </svg>
+  </button>
+</div>
+
+<!-- ── HUD ─────────────────────────────────────────────────────────────────── -->
+<div id="hud" hidden>
+  <header class="hud-top">
+    <section class="hud-block hud-wave" aria-label="Wave">
+      <span class="hud-k">WAVE</span>
+      <span class="hud-sub" id="wave-sub">SCANNING THE WALL</span>
+      <span class="hud-wave-num"><b id="hud-wave">1</b><i>/5</i></span>
+      <span class="pips" id="wave-pips" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    </section>
+
+    <section class="hud-block hud-score" aria-label="Score">
+      <span class="hud-k">SCORE</span>
+      <output id="hud-score" class="score-val">0</output>
+      <span id="combo" class="combo" data-on="0">
+        <span class="combo-x">×</span><b id="hud-combo">1</b><span class="combo-k">COMBO</span>
+        <i class="combo-timer" aria-hidden="true"><b id="combo-timer-fill"></b></i>
+      </span>
+    </section>
+  </header>
+
+  <section class="hud-vitals" aria-label="Vitals">
+    <div id="blood-card" class="hud-block blood-card" data-level="ok">
+      <div class="blood-head">
+        <span class="hud-k">BLOOD</span>
+        <output id="blood-pct" class="blood-val" for="blood-bar"><span id="blood-num">100</span><i>%</i></output>
+      </div>
+      <div id="blood-bar" class="blood-bar" role="progressbar" aria-label="Blood volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+        <i id="blood-fill" class="blood-fill"></i>
+        <span class="blood-ticks" aria-hidden="true"><b></b><b></b><b></b></span>
+      </div>
+      <p id="blood-note" class="blood-note">VESSEL PRESSURE NOMINAL</p>
+    </div>
+
+    <div id="breach-card" class="hud-block breach-card" data-active="0" aria-label="Active breaches">
+      <span class="hud-k"><i class="breach-dot" aria-hidden="true"></i>BREACHES</span>
+      <b id="breach-num" class="breach-val">0</b>
+      <span id="breach-sub" class="hud-sub">VESSEL INTACT</span>
+    </div>
+  </section>
+
+  <p id="hud-legend" class="legend">
+    <span><kbd>MOVE</kbd> aim</span>
+    <span><kbd>HOLD</kbd> click · touch · <kbd>Space</kbd> to seal</span>
+    <span><kbd>P</kbd> pause</span>
+    <span><kbd>M</kbd> mute</span>
+  </p>
+</div>
+
+<!-- ── Reticle ─────────────────────────────────────────────────────────────── -->
+<div id="reticle" data-state="idle" hidden aria-hidden="true">
+  <svg class="ret-ring" viewBox="0 0 64 64" width="68" height="68" fill="none">
+    <circle class="ret-track" cx="32" cy="32" r="25"/>
+    <circle class="ret-target" cx="32" cy="32" r="29"/>
+    <circle class="ret-fill" cx="32" cy="32" r="25"/>
+    <g class="ret-spin"><path class="ret-corner" d="M32 1v6.5M32 56.5V63M1 32h6.5M56.5 32H63"/></g>
+  </svg>
+  <span class="ret-pulse"></span>
+  <span class="ret-dot"></span>
+  <span id="reticle-label" class="ret-label"></span>
+</div>
+
+<!-- ── Floating popups, bursts and banners ─────────────────────────────────── -->
+<div id="popups" aria-hidden="true"></div>
+<div id="banner" class="banner" hidden aria-hidden="true">
+  <p class="banner-k" id="banner-k"></p>
+  <h2 class="banner-title" id="banner-title"></h2>
+  <p class="banner-sub" id="banner-sub"></p>
+</div>
+
+<!-- ── Start / title screen ───────────────────────────────────────────────── -->
+<section id="start-screen" class="overlay start" hidden aria-labelledby="game-title">
+  <div class="start-scrim" aria-hidden="true"></div>
+  <div class="start-inner">
+    <div class="title-mark" aria-hidden="true">
+      <svg class="mark-svg" viewBox="0 0 80 80">
+        <defs>
+          <radialGradient id="sw-drop" cx="36%" cy="28%" r="78%">
+            <stop offset="0" stop-color="#ffc9a6"/><stop offset=".42" stop-color="#e03248"/><stop offset="1" stop-color="#76102a"/>
+          </radialGradient>
+          <radialGradient id="sw-gold" cx="40%" cy="35%" r="70%">
+            <stop offset="0" stop-color="#fff6d4"/><stop offset=".55" stop-color="#ffd075"/><stop offset="1" stop-color="#e58f2a"/>
+          </radialGradient>
+        </defs>
+        <circle cx="40" cy="40" r="35" fill="none" stroke="rgba(255,208,117,.24)" stroke-width=".8" stroke-dasharray="2 6"/>
+        <path d="M40 15C40 15 24 33.5 24 45.5a16 16 0 0 0 32 0C56 33.5 40 15 40 15Z" fill="url(#sw-drop)"/>
+        <ellipse cx="35.5" cy="41.5" rx="4.6" ry="7.4" fill="#ffe0cc" opacity=".4" transform="rotate(22 35.5 41.5)"/>
+        <circle cx="45" cy="46.5" r="5.2" fill="#6f0b22" opacity=".38"/>
+        <g class="mark-orbit">
+          <circle cx="66" cy="25" r="3.6" fill="url(#sw-gold)"/>
+          <circle cx="69" cy="49" r="2.2" fill="url(#sw-gold)"/>
+          <circle cx="16" cy="59" r="2.8" fill="url(#sw-gold)"/>
+        </g>
+      </svg>
+    </div>
+
+    <p class="kicker"><i aria-hidden="true"></i>A 3D BLOOD GAME<i aria-hidden="true"></i></p>
+
+    <h1 class="title-lockup" id="game-title">
+      <span class="t-corpuscle">CORPUSCLE</span>
+      <span class="t-swarm"><i aria-hidden="true"></i><b>SWARM</b><i aria-hidden="true"></i></span>
+    </h1>
+
+    <p class="t-lead">A 3D blood game written in <em>Blood</em>.</p>
+
+    <div class="how">
+      <div class="how-step">
+        <span class="how-n">01</span>
+        <h2>AIM</h2>
+        <p>Move the reticle. Breaches tear open on the camera-facing wall and leak blood into the lumen.</p>
+      </div>
+      <div class="how-step">
+        <span class="how-n">02</span>
+        <h2>HOLD</h2>
+        <p>Get near a breach, then hold click, touch or <kbd>Space</kbd>. Your 32 gold platelets stream in and build a clot.</p>
+      </div>
+      <div class="how-step">
+        <span class="how-n">03</span>
+        <h2>SEAL</h2>
+        <p>Fill the clot to 100%. Seal every breach across five waves before blood hits zero. Fast seals stack a combo.</p>
+      </div>
+    </div>
+
+    <div class="start-actions">
+      <button id="btn-start" class="btn primary" type="button">
+        <span class="btn-k">START</span>
+        <span class="btn-sub">hold to seal · 5 waves</span>
+      </button>
+      <button id="btn-new-drop" class="btn ghost" type="button" title="Deal a new random seed">
+        <span class="btn-k">NEW DROP</span>
+        <span class="btn-sub">random seed</span>
+      </button>
+    </div>
+
+    <p class="start-hint">or press <kbd>Enter</kbd> · seed <span id="seed-readout" class="seed-slot">—</span> · <a class="link" href="corpuscle.html">← 2D toy</a></p>
+    <p class="start-fine">SIMPLIFIED TOY · NOT MEDICAL ADVICE · SINGLE OFFLINE HTML</p>
+  </div>
+</section>
+
+<!-- ── Pause screen ───────────────────────────────────────────────────────── -->
+<section id="pause-screen" class="overlay pause" hidden role="dialog" aria-modal="true" aria-labelledby="pause-title">
+  <div class="panel">
+    <p class="kicker gold">FLOW SUSPENDED</p>
+    <h2 id="pause-title" class="ov-title small">PAUSED</h2>
+    <p class="ov-lead">The vessel waits. Breaches are frozen exactly where you left them.</p>
+    <div class="keys" aria-label="Controls">
+      <span><kbd>MOVE</kbd> aim</span>
+      <span><kbd>HOLD</kbd> click · touch · <kbd>Space</kbd> to seal</span>
+      <span><kbd>P</kbd> resume</span>
+      <span><kbd>M</kbd> mute</span>
+    </div>
+    <div class="ov-actions">
+      <button id="btn-resume" class="btn primary" type="button">
+        <span class="btn-k">RESUME</span><span class="btn-sub">P / Esc</span>
+      </button>
+      <button id="btn-restart" class="btn ghost" type="button">
+        <span class="btn-k">RESTART</span><span class="btn-sub">same seed</span>
+      </button>
+      <button id="btn-pause-new" class="btn ghost" type="button">
+        <span class="btn-k">NEW DROP</span><span class="btn-sub">random seed</span>
+      </button>
+    </div>
+    <p class="ov-foot"><a class="link" href="corpuscle.html">← 2D toy</a> · seed <span class="seed-slot">—</span></p>
+  </div>
+</section>
+
+<!-- ── Win screen ─────────────────────────────────────────────────────────── -->
+<section id="win-screen" class="overlay end win" hidden role="dialog" aria-modal="true" aria-labelledby="win-title">
+  <div class="panel">
+    <p class="kicker gold">FIVE WAVES · EIGHTEEN BREACHES SEALED</p>
+    <h2 id="win-title" class="ov-title win-title">HEMOSTASIS <em>ACHIEVED</em></h2>
+    <p class="ov-lead">Every tear is closed, the clot holds, and the blood is moving again.</p>
+    <dl class="stats">
+      <div><dt>SCORE</dt><dd id="win-score">0</dd></div>
+      <div><dt>BLOOD REMAINING</dt><dd id="win-blood">0%</dd></div>
+      <div><dt>MAX COMBO</dt><dd id="win-combo">×1</dd></div>
+      <div><dt>TIME</dt><dd id="win-time">0:00</dd></div>
+    </dl>
+    <div class="ov-actions">
+      <button id="btn-again" class="btn primary" type="button">
+        <span class="btn-k">PLAY AGAIN</span><span class="btn-sub">next seed</span>
+      </button>
+      <button id="btn-win-new" class="btn ghost" type="button">
+        <span class="btn-k">NEW DROP</span><span class="btn-sub">random seed</span>
+      </button>
+    </div>
+    <p class="ov-foot"><a class="link" href="corpuscle.html">← 2D toy</a> · seed <span class="seed-slot">—</span></p>
+  </div>
+</section>
+
+<!-- ── Lose screen ────────────────────────────────────────────────────────── -->
+<section id="lose-screen" class="overlay end lose" hidden role="dialog" aria-modal="true" aria-labelledby="lose-title">
+  <div class="panel">
+    <p class="kicker crimson">BLOOD VOLUME · 0%</p>
+    <h2 id="lose-title" class="ov-title lose-title">EXSANGUINATED</h2>
+    <p class="ov-lead">Too many tears, too slow to seal. The pressure dropped and the flow stopped.</p>
+    <dl class="stats">
+      <div><dt>SCORE</dt><dd id="lose-score">0</dd></div>
+      <div><dt>WAVE REACHED</dt><dd id="lose-wave">1 / 5</dd></div>
+      <div><dt>BREACHES SEALED</dt><dd id="lose-sealed">0</dd></div>
+      <div><dt>MAX COMBO</dt><dd id="lose-combo">×1</dd></div>
+    </dl>
+    <div class="ov-actions">
+      <button id="btn-retry" class="btn primary crimson" type="button">
+        <span class="btn-k">TRY AGAIN</span><span class="btn-sub">same seed</span>
+      </button>
+      <button id="btn-lose-new" class="btn ghost" type="button">
+        <span class="btn-k">NEW DROP</span><span class="btn-sub">random seed</span>
+      </button>
+    </div>
+    <p class="ov-foot"><a class="link" href="corpuscle.html">← 2D toy</a> · seed <span class="seed-slot">—</span></p>
+  </div>
+</section>
+
+<!-- ── Boot + fatal + footer + live regions ───────────────────────────────── -->
+<div id="boot" role="status" aria-live="polite">
+  <div class="boot-inner">
+    <p class="boot-title">CORPUSCLE <b>SWARM</b></p>
+    <p class="boot-sub">FILLING THE VESSEL…</p>
+  </div>
+</div>
+
+<div id="fatal" hidden role="alert">
+  <div class="panel">
+    <p class="kicker crimson">SYSTEM ERROR</p>
+    <h2 id="fatal-title" class="ov-title small">THE VESSEL COULD NOT START</h2>
+    <p id="fatal-text">Something went wrong while loading the game.</p>
+    <p class="ov-foot"><a class="link" href="corpuscle.html">← Open the 2D Corpuscle toy instead</a></p>
+  </div>
+</div>
+
+<footer id="disclaimer">SIMPLIFIED TOY · NOT MEDICAL ADVICE · WRITTEN IN <a href="corpuscle.html">BLOOD</a></footer>
+
+<div id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="sr-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
+<noscript>
+  <div class="noscript">CORPUSCLE: SWARM needs JavaScript and WebGL 2. <a href="corpuscle.html">Open the 2D toy</a>.</div>
+</noscript>
+
+<script id="swarm-wasm-data" type="application/octet-stream">__SWARM_WASM_BASE64__</script>
+<script>__SWARM_RENDERER_JS__</script>
+<script>__SWARM_MAIN_JS__</script>
+</body>
+</html>
