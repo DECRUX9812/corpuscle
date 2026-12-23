@@ -19,6 +19,41 @@
   var DEFAULT_SEED = 0xC0FFEE;     /* fixed default for reproducibility */
   var MUTE_KEY = 'corpuscle-swarm-mute';
 
+  /* ── Story: THE LAST CLOT (display only; Blood's 5 waves stay untouched) ── */
+  var CHAPTERS = [
+    { title: 'THE FIRST TEAR', time: '03:07', mood: '',
+      line: 'Impact. The endothelium splits. Seal it before the next wave hits.',
+      radio: 'BP 78/44, pulse 124. O-neg\'s running. Where\'s that clot?' },
+    { title: 'PRESSURE DROP', time: '03:09', mood: '',
+      line: 'The first clot held. Another tear opens upstream.',
+      radio: 'BP 76/42, pulse 128. O-neg is in. Keep her full.' },
+    { title: 'THE CASCADE', time: '03:11', mood: '',
+      line: 'Thrombin is catching. More platelets are answering.',
+      radio: 'We\'re moving her to OR 2. Thirty seconds, platelets.' },
+    { title: 'RUPTURE', time: '03:14', mood: 'crimson',
+      line: 'A weak wall gives way. This one will be bigger.',
+      radio: 'She\'s fading. BP 68/40. I need that bleed stopped.' },
+    { title: 'THE LAST WALL', time: '03:17', mood: 'crimson',
+      line: 'One last surge. Thirty-two platelets. This is the line.',
+      radio: 'They\'re opening Bay 2. Give me everything you\'ve got.' }
+  ];
+  /* One-line radio ticker keyed to chapter start (index = wave - 1). */
+  var WAVE_TICKER = [
+    'BP 78/44, pulse 124. O-neg\'s running. Where\'s that clot?',
+    'She\'s tachycardic. More leaks in the leg.',
+    'We\'re prepping OR 2. Keep her pressure up.',
+    'BP 68/40. I need that bleed stopped.',
+    'They\'re opening Bay 2. Give me everything you\'ve got.'
+  ];
+  /* Patient vitals are derived display-only from blood volume (0..100):
+       BP systolic  = round(56 + 0.48 * blood)
+       BP diastolic = round(34 + 0.28 * blood)
+       HR           = round(72 + (100 - blood) * 0.62)   */
+  function deriveVitals(blood) {
+    var b = clamp(blood, 0, 100);
+    return { sys: Math.round(56 + 0.48 * b), dia: Math.round(34 + 0.28 * b), hr: Math.round(72 + (100 - b) * 0.62) };
+  }
+
   /* ── Small helpers ─────────────────────────────────────────────────────── */
   function $(id) { return document.getElementById(id); }
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -46,14 +81,19 @@
   var E = {
     canvas: $('swarm-canvas'), danger: $('danger-vignette'), sealFlash: $('seal-flash'),
     topActions: $('top-actions'), btnMute: $('btn-mute'), btnPause: $('btn-pause'),
-    hud: $('hud'), hudWave: $('hud-wave'), waveSub: $('wave-sub'), wavePips: $('wave-pips'),
+    hud: $('hud'), hudWave: $('hud-wave'), waveSub: $('wave-sub'), wavePips: $('wave-pips'), hudChapter: $('hud-chapter'),
     hudScore: $('hud-score'), combo: $('combo'), hudCombo: $('hud-combo'), comboFill: $('combo-timer-fill'),
     bloodCard: $('blood-card'), bloodPct: $('blood-pct'), bloodNum: $('blood-num'), bloodBar: $('blood-bar'),
     bloodFill: $('blood-fill'), bloodNote: $('blood-note'),
+    vitals: $('patient-vitals'), vitalBp: $('vital-bp'), vitalHr: $('vital-hr'),
+    radioTicker: $('radio-ticker'), radioLine: $('radio-line'),
     breachCard: $('breach-card'), breachNum: $('breach-num'), breachSub: $('breach-sub'),
     reticle: $('reticle'), retLabel: $('reticle-label'),
     popups: $('popups'), banner: $('banner'), bannerK: $('banner-k'), bannerTitle: $('banner-title'), bannerSub: $('banner-sub'),
     startScreen: $('start-screen'), pauseScreen: $('pause-screen'), winScreen: $('win-screen'), loseScreen: $('lose-screen'),
+    chapterCard: $('chapter-card'), chapterNo: $('chapter-no'), chapterTime: $('chapter-time'),
+    chapterTitle: $('chapter-title'), chapterLine: $('chapter-line'), chapterRadioText: $('chapter-radio-text'),
+    btnStoryContinue: $('btn-story-continue'),
     btnStart: $('btn-start'), btnNewDrop: $('btn-new-drop'), seedReadout: $('seed-readout'),
     btnResume: $('btn-resume'), btnRestart: $('btn-restart'), btnPauseNew: $('btn-pause-new'),
     btnAgain: $('btn-again'), btnWinNew: $('btn-win-new'), btnRetry: $('btn-retry'), btnLoseNew: $('btn-lose-new'),
@@ -73,6 +113,7 @@
     ret: { x: 0, y: 0, init: false }, retFill: -1,
     shake: 0, lastNow: null, lastRenderT: null, acc: 0, dt: 0,
     prev: null, runId: 0, tickAcc: 0, heartAcc: 0, hasStarted: false,
+    storyHold: false, storyWave: 1, radioText: '', radioBase: '', radioCritText: '', radioSfxAt: 0, beepAcc: 0,
     hud: {}, events: { bannerTimer: 0, flashTimer: 0, endTimer: 0 },
     frame: null
   };
@@ -257,6 +298,27 @@
         }
         tone({ type: 'sine', freq: 92, to: 38, at: 0.55, dur: 1.1, vol: 0.22, a: 0.02 });
         noise({ filter: 'lowpass', freq: 500, to: 90, dur: 1.2, vol: 0.085, q: 0.6, a: 0.05 });
+      },
+      radio: function () {
+        if (!ready()) return;
+        noise({ filter: 'bandpass', freq: 2100, to: 900, dur: 0.06, vol: 0.022, q: 1.3, a: 0.003 });
+        tone({ type: 'triangle', freq: 740, to: 780, dur: 0.045, vol: 0.016, a: 0.003 });
+      },
+      chapter: function () {
+        if (!ready()) return;
+        /* radio squelch + a low cinematic swell + two soft tones */
+        noise({ filter: 'bandpass', freq: 520, to: 1900, dur: 0.17, vol: 0.045, q: .8 });
+        noise({ filter: 'highpass', freq: 2400, to: 3600, dur: 0.09, vol: 0.02, q: .6, at: 0.02 });
+        tone({ type: 'sine', freq: 98, to: 65.4, dur: 0.95, vol: 0.075, a: 0.05 });
+        tone({ type: 'sine', freq: 196, at: 0.09, dur: 0.62, vol: 0.05, a: 0.02 });
+        tone({ type: 'triangle', freq: 392, at: 0.09, dur: 0.55, vol: 0.032, a: 0.012 });
+        tone({ type: 'sine', freq: 587.33, at: 0.2, dur: 0.62, vol: 0.028, a: 0.02 });
+      },
+      monitor: function (strength) {
+        if (!ready()) return;
+        var st = clamp(strength || 0.5, 0.25, 1);
+        tone({ type: 'sine', freq: 988, dur: 0.06, vol: 0.03 * st, a: 0.004 });
+        tone({ type: 'sine', freq: 988, at: 0.11, dur: 0.045, vol: 0.018 * st, a: 0.004 });
       },
       heartbeat: function (strength) {
         if (!ready()) return;
@@ -536,6 +598,92 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════════
+     Story shell (v2) — chapter cards, hold, radio ticker, epilogue triggers
+     ══════════════════════════════════════════════════════════════════════════ */
+  function chapterFor(wave) { return CHAPTERS[clamp(wave | 0, 1, TOTAL_WAVES) - 1]; }
+
+  function setRadio(text, opts) {
+    opts = opts || {};
+    if (!text || S.radioText === text) return;
+    S.radioText = text;
+    if (E.radioLine) E.radioLine.textContent = text;
+    if (!opts.silent) {
+      if (E.radioTicker) {
+        E.radioTicker.classList.remove('swap');
+        void E.radioTicker.offsetWidth;
+        E.radioTicker.classList.add('swap');
+      }
+      var now = performance.now();
+      if (now - S.radioSfxAt > 1100) { S.radioSfxAt = now; Sfx.radio(); }
+    }
+  }
+  /* Event/wave lines lose to the critical low-blood line while it is active. */
+  function radioEvent(text) {
+    if (!text) return;
+    S.radioBase = text;
+    if (!S.radioCritText) setRadio(text);
+  }
+  function radioReset() {
+    S.radioBase = ''; S.radioCritText = ''; S.radioText = '';
+    if (E.radioLine) E.radioLine.textContent = WAVE_TICKER[0];
+    if (E.radioTicker) E.radioTicker.classList.remove('swap');
+  }
+
+  function syncStoryVisibility() {
+    var show = !!(S.storyHold && S.screen === 'playing');
+    if (E.chapterCard) E.chapterCard.hidden = !show;
+    if (show) document.body.dataset.story = '1';
+    else document.body.removeAttribute('data-story');
+  }
+
+  function enterStory(wave) {
+    wave = clamp(wave | 0, 1, TOTAL_WAVES);
+    var ch = chapterFor(wave);
+    S.storyHold = true;
+    S.storyWave = wave;
+    S.acc = 0;
+    S.holdPointer = false; S.holdKey = false; S.activePointerId = null;
+    S.tickAcc = 0; S.heartAcc = 0; S.beepAcc = 0;
+    S.focus = 7;
+    if (E.chapterCard) {
+      if (E.chapterNo) E.chapterNo.textContent = 'CHAPTER ' + wave + ' / ' + TOTAL_WAVES;
+      if (E.chapterTime) E.chapterTime.textContent = ch.time;
+      if (E.chapterTitle) E.chapterTitle.textContent = ch.title;
+      if (E.chapterLine) E.chapterLine.textContent = ch.line;
+      if (E.chapterRadioText) E.chapterRadioText.textContent = ch.radio;
+      E.chapterCard.dataset.mood = ch.mood || '';
+      E.chapterCard.dataset.wave = String(wave);
+    }
+    syncStoryVisibility();
+    radioEvent(WAVE_TICKER[wave - 1]);
+    Sfx.chapter();
+    announce('Chapter ' + wave + ' of ' + TOTAL_WAVES + '. ' + ch.title + ', ' + ch.time + '. ' + ch.line +
+      ' Radio: ' + ch.radio + ' Press Enter or Space to continue.', false);
+    if (E.btnStoryContinue) {
+      setTimeout(function () {
+        if (!S.storyHold || S.screen !== 'playing' || !E.btnStoryContinue) return;
+        try { E.btnStoryContinue.focus({ preventScroll: true }); } catch (e) { }
+      }, 60);
+    }
+  }
+
+  function dismissStory(user) {
+    if (!S.storyHold) return false;
+    S.storyHold = false;
+    syncStoryVisibility();
+    S.acc = 0; S.lastNow = null;
+    var ae = document.activeElement;
+    if (ae && ae.id === 'btn-story-continue') { try { ae.blur(); } catch (e) { } }
+    if (user) Sfx.blip(660, 0.04);
+    if (S.screen === 'playing') {
+      var w = S.storyWave || (S.views ? (S.views.game[1] | 0) : 1);
+      var ch = chapterFor(w);
+      announce('Chapter ' + w + ' of ' + TOTAL_WAVES + ', ' + ch.title + '. Wave ' + w + ' begins.', false);
+    }
+    return true;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
      Event detection — purely display: reads game[] + breach[] after each step
      ══════════════════════════════════════════════════════════════════════════ */
   function snap(g, b) {
@@ -603,17 +751,24 @@
       S.shake = Math.min(1, S.shake + 0.2 + 0.04 * Math.min(combo, 5));
       bumpScore();
       if (combo > 1) bumpCombo();
+      if (P.sealed === 0 && sealed >= 1) radioEvent('Good. Hold that clot.');
       announce((n > 1 ? n + ' breaches sealed. ' : 'Breach sealed. ') +
         (active > 0 ? active + ' still bleeding. ' : 'The wall is clear. ') +
         'Score ' + fmtInt(score) + '.');
     }
 
-    /* 3) Wave advanced (after intermission) */
+    /* 3) Wave → chapter advanced (after intermission). Waves 2-5 freeze into a chapter card. */
     if (wave > P.wave) {
-      var sub = waveCount + ' BREACHES' + (wave === 5 ? ' · ONE WILL RUPTURE' : ' · SEAL THEM ALL');
-      showBanner('wave', 'WAVE ' + wave + ' OF ' + TOTAL_WAVES, 'WAVE ' + wave, sub, 2100);
-      Sfx.waveUp(wave);
-      announce('Wave ' + wave + ' of ' + TOTAL_WAVES + '. ' + waveCount + ' breaches incoming.');
+      var chWave = clamp(wave, 1, TOTAL_WAVES);
+      S.storyWave = chWave;
+      if (phase === 0 && wave >= 2 && S.screen === 'playing') {
+        enterStory(chWave);
+      } else {
+        var sub = waveCount + ' BREACHES' + (wave === 5 ? ' · ONE WILL RUPTURE' : ' · SEAL THEM ALL');
+        showBanner('wave', 'WAVE ' + wave + ' OF ' + TOTAL_WAVES, 'WAVE ' + wave, sub, 2100);
+        Sfx.waveUp(wave);
+        announce('Wave ' + wave + ' of ' + TOTAL_WAVES + '. ' + waveCount + ' breaches incoming.');
+      }
     }
 
     /* 4) Wave cleared → intermission */
@@ -649,6 +804,7 @@
   function simStep(mode, holdOverride, focusOverride) {
     var W = S.W;
     if (!W) return 0;
+    if (mode === 0 && S.storyHold) return 0; /* frozen on a chapter card */
     refreshViews();
     var hold = 0, focus = 7, fpos = null;
     if (mode === 0) {
@@ -704,22 +860,23 @@
       fr = S.frame = {
         rbc: v.rbc, plt: v.plt, swarm: v.swarm, breach: v.breach,
         count: { rbc: N_RBC, plt: N_PLT, swarm: N_SWARM, breach: N_BREACH },
-        parallax: { x: 0, y: 0 }, hold: 0, focus: 7, blood: 1, phase: 0, shake: 0, mode: 1
+        parallax: { x: 0, y: 0 }, hold: 0, focus: 7, blood: 1, phase: 0, shake: 0, mode: 1, story: 0
       };
     }
     fr.rbc = v.rbc; fr.plt = v.plt; fr.swarm = v.swarm; fr.breach = v.breach;
     fr.parallax.x = parx; fr.parallax.y = pary;
-    fr.hold = (playing && holdActive()) ? 1 : 0;
-    fr.focus = playing ? (S.focus | 0) : 7;
+    fr.hold = (playing && !S.storyHold && holdActive()) ? 1 : 0;
+    fr.focus = (playing && !S.storyHold) ? (S.focus | 0) : 7;
     fr.blood = clamp((g[5] == null ? 100 : g[5]) / 100, 0, 1);
     fr.phase = g[0] | 0;
     fr.mode = playing ? 0 : 1;
     fr.shake = S.shake;
+    fr.story = S.storyHold ? 1 : 0;
 
     try { R.render(fr, now); } catch (err) { fatal(err); return; }
 
     /* Fresh camera: recompute focus/reticle target from the new projection. */
-    if (playing) {
+    if (playing && !S.storyHold) {
       var f = computeFocus(S.pointer.x, S.pointer.y, S.focus);
       S.focus = f.index;
       S.focusPos.x = f.x; S.focusPos.y = f.y;
@@ -739,6 +896,8 @@
     var active = g[8] | 0, waveState = g[11] | 0;
 
     if (H.wave !== wave) { E.hudWave.textContent = String(wave); H.wave = wave; }
+    var ch = chapterFor(wave);
+    if (H.chapter !== ch.title) { H.chapter = ch.title; if (E.hudChapter) E.hudChapter.textContent = ch.title; }
 
     var pipKey = '';
     for (var i = 1; i <= TOTAL_WAVES; i++) pipKey += (phase === 1 || i < wave) ? 'd' : (i === wave ? 'n' : 'u');
@@ -771,6 +930,27 @@
     var bx = Math.round(blood * 10);
     if (H.bx !== bx) { H.bx = bx; E.bloodFill.style.transform = 'scaleX(' + (bx / 1000).toFixed(3) + ')'; }
 
+    /* Patient vitals (display only, derived from blood volume). */
+    var vit = deriveVitals(blood);
+    var vk = vit.sys + '/' + vit.dia + '/' + vit.hr;
+    if (H.vitals !== vk) {
+      H.vitals = vk;
+      if (E.vitalBp) E.vitalBp.textContent = vit.sys + '/' + vit.dia;
+      if (E.vitalHr) E.vitalHr.textContent = String(vit.hr);
+    }
+    var vlevel = blood <= 22 ? 'crit' : (blood <= 45 ? 'warn' : 'ok');
+    if (H.vlevel !== vlevel) { H.vlevel = vlevel; if (E.vitals) E.vitals.dataset.level = vlevel; }
+
+    /* Radio ticker: critical/low blood outranks event + wave lines; no thrash. */
+    var critTxt = '';
+    if (S.screen === 'playing' && phase === 0 && blood < 30) critTxt = 'BP ' + vit.sys + '/' + vit.dia + ". We're losing her.";
+    if (critTxt) {
+      if (S.radioCritText !== critTxt) { S.radioCritText = critTxt; setRadio(critTxt); }
+    } else if (S.radioCritText) {
+      S.radioCritText = '';
+      setRadio(S.radioBase || WAVE_TICKER[0]);
+    }
+
     var level = blood <= 22 ? 'crit' : (blood <= 45 ? 'warn' : 'ok');
     if (H.level !== level) {
       H.level = level;
@@ -799,7 +979,7 @@
   function updateReticle(now, snapNow) {
     var ret = E.reticle;
     if (!ret) return;
-    var playing = S.screen === 'playing';
+    var playing = S.screen === 'playing' && !S.storyHold;
     if (!playing) { if (!ret.hidden) ret.hidden = true; return; }
     if (ret.hidden) ret.hidden = false;
     if (!S.views) return;
@@ -851,7 +1031,7 @@
   }
 
   function updateAudio(dt) {
-    if (S.screen !== 'playing' || !S.views) return;
+    if (S.screen !== 'playing' || S.storyHold || !S.views) return;
     var b = S.views.breach, g = S.views.game, f = S.focus;
     var sealing = holdActive() && f < 7 && (b[f * B_STRIDE + 3] | 0) === 1;
     if (sealing) {
@@ -871,6 +1051,13 @@
         Sfx.heartbeat(clamp((26 - blood) / 26, 0.35, 1));
       }
     } else S.heartAcc = 0;
+
+    /* Subtle monitor beep when blood is low (only after Start gesture). */
+    if (blood < 30) {
+      var bi = 0.95 - clamp((30 - blood) / 30, 0, 1) * 0.3;
+      S.beepAcc += dt || 0;
+      if (S.beepAcc >= bi) { S.beepAcc = 0; Sfx.monitor(clamp((30 - blood) / 30, 0.35, 1)); }
+    } else S.beepAcc = 0;
   }
 
   function syncUI(fromStep, dt) {
@@ -893,6 +1080,7 @@
     E.hud.hidden = !(name === 'playing' || name === 'paused');
     E.reticle.hidden = name !== 'playing';
     E.btnPause.hidden = name !== 'playing';
+    syncStoryVisibility();
 
     var targets = { start: E.btnStart, paused: E.btnResume, won: E.btnAgain, lost: E.btnRetry };
     var target = targets[name];
@@ -917,7 +1105,9 @@
     refreshViews();
     S.step = 0; S.acc = 0; S.focus = 7;
     S.holdPointer = false; S.holdKey = false; S.activePointerId = null;
-    S.shake = 0; S.tickAcc = 0; S.heartAcc = 0;
+    S.shake = 0; S.tickAcc = 0; S.heartAcc = 0; S.beepAcc = 0;
+    S.storyHold = false; S.storyWave = 1;
+    radioReset();
     S.prev = snap(S.views.game, S.views.breach);
     S.hud = {};
     clearTransientUI();
@@ -940,7 +1130,9 @@
     refreshViews();
     S.step = 0; S.acc = 0; S.focus = 7;
     S.holdPointer = false; S.holdKey = false; S.activePointerId = null;
-    S.shake = 0; S.tickAcc = 0; S.heartAcc = 0;
+    S.shake = 0; S.tickAcc = 0; S.heartAcc = 0; S.beepAcc = 0;
+    S.storyHold = false; S.storyWave = 1;
+    radioReset();
     S.prev = snap(S.views.game, S.views.breach);
     S.hud = {};
     clearTransientUI();
@@ -949,20 +1141,24 @@
     S.ret.x = S.pointer.x; S.ret.y = S.pointer.y; S.ret.init = false;
     S.lastNow = null;
     showScreen('playing');
+    radioEvent(WAVE_TICKER[0]);
     renderOnce(performance.now());
     updateHud();
     updateReticle(performance.now(), true);
     Sfx.start();
-    announce('Wave 1 of 5. ' + (S.views.game[15] | 0) + ' breaches incoming. Aim at a breach and hold to seal.');
+    announce('Chapter 1 of 5. ' + CHAPTERS[0].title + '. Wave 1 of 5, ' + (S.views.game[15] | 0) + ' breaches incoming. Aim at a breach and hold to seal.');
     return true;
   }
 
   function endRun(kind) {
     if (S.screen !== 'playing') return;
+    S.storyHold = false;
     S.screen = kind;
     document.body.dataset.screen = kind;
+    S.radioCritText = '';
+    syncStoryVisibility();
     S.holdPointer = false; S.holdKey = false; S.activePointerId = null;
-    S.acc = 0; S.tickAcc = 0; S.heartAcc = 0;
+    S.acc = 0; S.tickAcc = 0; S.heartAcc = 0; S.beepAcc = 0;
     if (E.reticle) E.reticle.hidden = true;
     if (E.btnPause) E.btnPause.hidden = true;
     var rid = S.runId;
@@ -1066,14 +1262,16 @@
     if (dt > 0.25) dt = 0.25;
     S.dt = dt;
 
-    if (S.screen === 'paused') {
+    if (S.screen === 'paused' || (S.screen === 'playing' && S.storyHold)) {
       S.acc = 0;
     } else {
       S.acc += dt;
       var n = 0;
       while (S.acc >= FIXED_DT && n < MAX_STEPS) {
         if (S.screen === 'playing') {
+          if (S.storyHold) { S.acc = 0; break; }
           simStep(0, null);
+          if (S.storyHold) { S.acc = 0; break; } /* chapter card: freeze immediately at waveClock 0 */
           S.acc -= FIXED_DT; n++;
           if (S.screen !== 'playing') { S.acc = 0; break; }
         } else {
@@ -1103,7 +1301,7 @@
   }
 
   function onPointerDown(e) {
-    if (S.screen !== 'playing') return;
+    if (S.screen !== 'playing' || S.storyHold) return;
     if (isInteractive(e.target)) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     S.pointer.x = e.clientX; S.pointer.y = e.clientY; S.pointer.has = true;
@@ -1135,6 +1333,15 @@
     var key = e.key;
     var tag = (e.target && e.target.tagName) || '';
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+
+    /* Chapter card is up: Enter / Space / click CONTINUE dismiss; P pauses; Esc continues. */
+    if (S.storyHold && S.screen === 'playing') {
+      if (key === 'Enter' || key === ' ' || key === 'Spacebar' || e.code === 'Space') { e.preventDefault(); dismissStory(true); return; }
+      if (key === 'Escape') { e.preventDefault(); dismissStory(true); return; }
+      if (key === 'p' || key === 'P') { e.preventDefault(); dismissStory(false); pause(); return; }
+      if (key === 'm' || key === 'M') { e.preventDefault(); toggleMute(); return; }
+      return;
+    }
 
     if (S.screen === 'start') {
       if ((key === 'Enter' || key === ' ' || e.code === 'Space') && !isInteractive(e.target)) {
@@ -1187,6 +1394,7 @@
       toggleMute();
       if (S.screen === 'playing') { try { E.btnMute.blur(); } catch (e) { } }
     });
+    on(E.btnStoryContinue, function () { dismissStory(true); });
     on(E.btnResume, function () { resume(); });
     on(E.btnRestart, function () { startRun(); });
     on(E.btnPauseNew, function () { startRun(randomSeed()); });
@@ -1243,7 +1451,7 @@
     try { console.error('[swarm]', err); } catch (e) { }
     S.screen = 'fatal';
     try { document.body.dataset.screen = 'fatal'; } catch (e) { }
-    var hideIds = ['boot', 'start-screen', 'pause-screen', 'win-screen', 'lose-screen', 'hud', 'reticle', 'banner', 'popups'];
+    var hideIds = ['boot', 'start-screen', 'pause-screen', 'win-screen', 'lose-screen', 'hud', 'reticle', 'banner', 'popups', 'chapter-card'];
     for (var i = 0; i < hideIds.length; i++) { var el = $(hideIds[i]); if (el) el.hidden = true; }
     if (E.btnPause) E.btnPause.hidden = true;
     if (E.fatal) E.fatal.hidden = false;
@@ -1269,10 +1477,29 @@
     return out;
   }
 
+  function debugStory() {
+    var wave = S.views ? clamp(S.views.game[1] | 0, 1, TOTAL_WAVES) : 1;
+    var ch = chapterFor(wave);
+    return {
+      hold: !!S.storyHold, wave: wave, chapter: wave, chapterNo: 'CHAPTER ' + wave + ' / ' + TOTAL_WAVES,
+      title: ch.title, time: ch.time, line: ch.line, radio: ch.radio, mood: ch.mood || '',
+      visible: !!(E.chapterCard && !E.chapterCard.hidden),
+      cardNo: E.chapterNo ? E.chapterNo.textContent : '', cardTitle: E.chapterTitle ? E.chapterTitle.textContent : '',
+      cardTime: E.chapterTime ? E.chapterTime.textContent : '', cardLine: E.chapterLine ? E.chapterLine.textContent : '',
+      cardRadio: E.chapterRadioText ? E.chapterRadioText.textContent : ''
+    };
+  }
+
   function debugState() {
     var g = S.views ? S.views.game : null;
+    var dbgWave = g ? clamp(g[1] | 0, 1, TOTAL_WAVES) : 1;
+    var dbgCh = chapterFor(dbgWave);
     return {
       ready: !!S.ready, error: S.error || null, screen: S.screen,
+      storyHold: !!S.storyHold, chapter: dbgWave, chapterTitle: dbgCh.title,
+      story: debugStory(),
+      radio: (E.radioLine ? E.radioLine.textContent : '') || S.radioText,
+      radioBase: S.radioBase || '', radioCritical: !!S.radioCritText,
       mode: S.screen === 'playing' ? 0 : 1, paused: S.screen === 'paused',
       seed: S.seed >>> 0, seedHex: fmtSeed(S.seed), step: S.step,
       focus: S.focus, focusPos: { x: S.focusPos.x, y: S.focusPos.y }, hold: holdActive() ? 1 : 0,
@@ -1285,7 +1512,11 @@
       hud: {
         wave: E.hudWave ? E.hudWave.textContent : null, score: E.hudScore ? E.hudScore.textContent : null,
         combo: E.hudCombo ? E.hudCombo.textContent : null, blood: E.bloodNum ? E.bloodNum.textContent : null,
-        breaches: E.breachNum ? E.breachNum.textContent : null, waveSub: E.waveSub ? E.waveSub.textContent : null
+        breaches: E.breachNum ? E.breachNum.textContent : null, waveSub: E.waveSub ? E.waveSub.textContent : null,
+        chapter: E.hudChapter ? E.hudChapter.textContent : null,
+        vitals: E.vitals ? E.vitals.textContent.replace(/\s+/g, ' ').trim() : null,
+        bp: E.vitalBp ? E.vitalBp.textContent : null, hr: E.vitalHr ? E.vitalHr.textContent : null,
+        radio: E.radioLine ? E.radioLine.textContent : null
       },
       banner: (E.banner && !E.banner.hidden) ? E.bannerTitle.textContent : null,
       popups: E.popups ? E.popups.querySelectorAll('.pop').length : 0,
@@ -1297,6 +1528,7 @@
     opts = opts || {};
     if (!S.W || !S.views) return { ok: false, game: [] };
     if (S.screen !== 'playing') return { ok: false, screen: S.screen, game: Array.from(S.views.game) };
+    if (S.storyHold) dismissStory(false); /* auto-play never stalls on a chapter card */
     var count = Math.max(0, n | 0);
     if (opts.pointer) {
       S.pointer.x = clamp(+opts.pointer.x || 0, 0, window.innerWidth);
@@ -1310,6 +1542,10 @@
     var done = 0;
     for (var i = 0; i < count; i++) {
       if (S.screen !== 'playing') break;
+      /* A chapter card pending from the previous step is auto-dismissed BEFORE stepping,
+         so auto-play loops never stall; a card raised by the final step stays pending
+         (visible via __swarm.story()) until the next stepPlay call or dismissStory(). */
+      if (S.storyHold) dismissStory(false);
       simStep(0, holdForced ? 1 : 0, fOverride);
       done++;
       if (S.screen === 'playing') {
@@ -1318,7 +1554,7 @@
       }
     }
     if (S.screen === 'playing') { renderOnce(performance.now()); syncUI(true); }
-    return { ok: true, steps: done, game: Array.from(S.views.game), focus: S.focus, screen: S.screen, state: debugState() };
+    return { ok: true, steps: done, game: Array.from(S.views.game), focus: S.focus, screen: S.screen, state: debugState(), story: debugStory() };
   }
 
   window.__swarm = {
@@ -1339,6 +1575,8 @@
     },
     pause: function () { return pause(); },
     resume: function () { return resume(); },
+    story: function () { return debugStory(); },
+    dismissStory: function () { return dismissStory(false); },
     focus: function () {
       return { index: S.focus, x: S.focusPos.x, y: S.focusPos.y, radius: focusRadius(), pointer: { x: S.pointer.x, y: S.pointer.y, has: S.pointer.has } };
     },

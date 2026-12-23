@@ -78,7 +78,7 @@
     breach[o + 11] = cfg.seed == null ? 0.5 : cfg.seed;
   }
 
-  var state = { blood: 0.66, phase: 0, mode: 0, hold: 0, focus: 1, shake: 0, preset: 'play' };
+  var state = { blood: 0.66, phase: 0, mode: 0, hold: 0, focus: 1, shake: 0, story: 0, preset: 'play' };
   var parOverride = null;
   var simT = 0, sim = { ageDt: 1 };
 
@@ -111,6 +111,10 @@
       blood: 1.0, phase: 0, mode: 1, hold: 0, focus: 7,
       breaches: [{ state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }, { state: 0 }]
     },
+    story: {
+      blood: 0.62, phase: 0, mode: 0, hold: 0, focus: 7, story: 1,
+      breaches: null
+    },
     win: {
       blood: 1.0, phase: 1, mode: 0, hold: 0, focus: 7,
       breaches: [
@@ -137,7 +141,7 @@
   function applyPreset(name) {
     var P = PRESETS[name] || PRESETS.play;
     state.preset = name;
-    state.blood = P.blood; state.phase = P.phase; state.mode = P.mode; state.hold = P.hold; state.focus = P.focus;
+    state.blood = P.blood; state.phase = P.phase; state.mode = P.mode; state.hold = P.hold; state.focus = P.focus; state.story = P.story || 0;
     var br = P.breaches || (PRESETS.play.breaches);
     for (var k = 0; k < N_BREACH; k++) setBreach(k, br[k] || { state: 0 });
     if (name === 'hold') { state.hold = 1; state.focus = 1; state.blood = 0.62; }
@@ -198,6 +202,7 @@
   if (q.get('phase') != null) state.phase = parseInt(q.get('phase'), 10);
   if (q.get('mode') != null) state.mode = parseInt(q.get('mode'), 10);
   if (q.get('shake') != null) state.shake = parseFloat(q.get('shake'));
+  if (q.get('story') != null) state.story = parseFloat(q.get('story')) ? 1 : 0;
 
   function buildFrame() {
     var px, py;
@@ -207,7 +212,7 @@
       rbc: rbc, plt: plt, swarm: swarm, breach: breach, count: count,
       parallax: { x: px, y: py },
       hold: state.hold, focus: state.focus, blood: state.blood, phase: state.phase,
-      shake: state.shake, mode: state.mode
+      shake: state.shake, mode: state.mode, story: state.story
     };
   }
 
@@ -236,11 +241,12 @@
         if (extra.phase != null) state.phase = extra.phase;
         if (extra.mode != null) state.mode = extra.mode;
         if (extra.shake != null) state.shake = extra.shake;
+        if (extra.story != null) state.story = extra.story;
       }
     },
     set: function (o) {
       if (o.parallax) parOverride = o.parallax;
-      ['focus', 'hold', 'blood', 'phase', 'mode', 'shake'].forEach(function (k) { if (o[k] != null) state[k] = o[k]; });
+      ['focus', 'hold', 'blood', 'phase', 'mode', 'shake', 'story'].forEach(function (k) { if (o[k] != null) state[k] = o[k]; });
     },
     setBreach: setBreach,
     stats: function () {

@@ -6,12 +6,12 @@ Two builds, one obsession:
 
 | | What | Live | Single offline file |
 |---|---|---|---|
-| **CORPUSCLE: SWARM** | A 3D capillary action game. Command 32 gold platelets, seal tearing breaches with your swarm, survive five waves before the blood runs dry. | **[decrux9812.github.io/corpuscle](https://decrux9812.github.io/corpuscle/)** | [`swarm.html`](swarm.html) · 232 KiB · 19.6 KiB wasm |
+| **CORPUSCLE: SWARM — THE LAST CLOT** | A story-driven 3D blood game. 03:07 AM: Maya, 29, hit-and-run. You are 32 platelets inside her torn capillary. Seal five chapters of breaches before her blood runs out. | **[decrux9812.github.io/corpuscle](https://decrux9812.github.io/corpuscle/)** | [`swarm.html`](swarm.html) · 280.8 KiB · 19.6 KiB wasm |
 | **Corpuscle** | The original living-drop toy. Poke a capillary wall, platelets pile up, a clot forms, flow chokes. | [corpuscle.html](https://decrux9812.github.io/corpuscle/corpuscle.html) | [`corpuscle.html`](corpuscle.html) · 120.5 KiB · 30.4 KiB wasm |
 
 **Repo:** [github.com/DECRUX9812/corpuscle](https://github.com/DECRUX9812/corpuscle)
 
-Both are self-contained offline HTML files: simulation + tests compiled from **Blood → WebAssembly**, painted by a thin WebGL2 host. No server, CDN, accounts or network. The 3D game was built by a subagent swarm: one worker on the Blood core, one on the WebGL2 3D renderer, one on the game shell/HUD/audio, one on QA, with a written ABI contract keeping them in sync.
+Both are self-contained offline HTML files: simulation + tests compiled from **Blood → WebAssembly**, painted by a thin WebGL2 host. No server, CDN, accounts or network. The 3D game was built by two subagent swarms against written contracts: v1 core/renderer/shell/QA (`swarm/ABI.md`), then v2 story + true-3D graphics (`swarm/V2_BRIEF.md`).
 
 > Corpuscle is a simplified, scientifically inspired toy. It is **not** a medical device and **not** medical advice.
 
@@ -19,14 +19,19 @@ Both are self-contained offline HTML files: simulation + tests compiled from **B
 
 ---
 
-# CORPUSCLE: SWARM — the 3D game
+# CORPUSCLE: SWARM — THE LAST CLOT (3D story game)
 
-![CORPUSCLE: SWARM start screen](docs/swarm-start.jpg)
+![CORPUSCLE: SWARM — The Last Clot start screen](docs/swarm-start.jpg)
+![CORPUSCLE: SWARM — chapter card, Trauma Bay 2](docs/swarm-story.jpg)
 ![CORPUSCLE: SWARM gameplay — bleeding breaches, 3D cells, gold swarm](docs/swarm-play.jpg)
 ![CORPUSCLE: SWARM — hold to seal, reticle ring fills](docs/swarm-hold.jpg)
 ![CORPUSCLE: SWARM — HEMOSTASIS ACHIEVED](docs/swarm-win.jpg)
 
-**A 3D blood game written in Blood.** The capillary is tearing. You command a swarm of 32 gold platelets inside a curved, translucent vessel. Breaches rip open on the near wall and leak blood into the lumen.
+**A story-driven 3D blood game written in Blood.**
+
+> **03:07 AM. Trauma Bay 2.** Maya, 29, hit-and-run on a night ride. One capillary is tearing. You are not the surgeon. You are not the scalpel. You are **thirty-two platelets** inside her leg — and the clock is bleeding out.
+
+**The story:** five chapters, `THE FIRST TEAR` → `PRESSURE DROP` → `THE CASCADE` → `RUPTURE` → `THE LAST WALL`. Between waves the game freezes for a cinematic chapter card (with a pulled-back 3D camera): an ER timestamp, one story beat, and a radio line from `TRAUMA 2`. During play a patient monitor derives Maya's BP and HR from blood volume, and a live radio ticker reacts to seals, waves and low blood. Winning ends with *“The bleeding stops. Maya's pressure climbs. In the OR they buy three hours — and she gets them. Thirty-two platelets were enough.”* Losing ends in Bay 2, with the monitor flatlining before the OR is ready. It is a simplified drama, clearly labelled **not medical advice**.
 
 - **AIM** — move the reticle with mouse, touch, or arrows/WASD. It snaps to the nearest bleeding breach within a generous radius.
 - **HOLD** — hold click, touch, or `Space`. Your swarm streams to the breach and builds a fibrin clot; the reticle ring fills as the clot grows.
@@ -38,6 +43,7 @@ Both are self-contained offline HTML files: simulation + tests compiled from **B
 
 - **1,600 red cells + 220 ambient platelets** stream through a 3D curved capillary (shared tube geometry with a stenosis) — position, tumble, stretch, shade and size are computed in Blood every tick and written to flat f32 buffers.
 - **32-platelet player swarm** eases from its hover cloud around tube centre to a tight, glowing attack orbit around the focused breach when you hold; brightness/orbit tighten with the simulation of focus + hold.
+- Chapter pacing: five waves (2/3/4/4/5 breaches). Story cards freeze the step clock at wave starts 2–5; the Blood state is fresh (`waveClock=0, waveSpawned=0, waveState=0`) when the player resumes.
 - **7 breach slots** drive the whole game in Blood: deterministic seeded placement on the camera-facing wall, five-wave spawn schedule, rupture, vector/AI-free blood leak at `(0.95 + 0.14·wave) · (0.25 + 0.75·(1−clot)) · size`, hold-gated clot fill, combo window 5.5 s, score, 7 blood regen on wave clear, win/lose and freeze.
 - **Determinism:** stateless hash seeds every spawn/placement, fixed 1/60 dt, no hidden globals. Same seed + same inputs = identical world. Auto-play from seed `0xC0FFEE` wins in **54.57 s / 3,274 ticks**: 18 seals, score **21,106**, max combo ×5, 80.17 % blood. Never holding loses at **48.07 s** on wave 1.
 
@@ -50,22 +56,20 @@ swarm_step(seed, step, mode, hold, focus, speed, rbc, plt, swarm, breach, game) 
 
 See [`swarm/ABI.md`](swarm/ABI.md) for layouts, geometry and exact rules; it is the contract the core, renderer and shell were built against independently.
 
-### What the WebGL2 host paints (`web/swarm-render.js`)
+### What the WebGL2 host paints (`web/swarm-render.js`, v2)
 
 No Three.js, no libraries, no assets. A custom 3D pipeline:
 
-- curved translucent capillary mesh with inner/back wall, glassy front membrane, rose rim light, plasma shimmer, depth fog and visible stenosis;
-- 1,600 instanced 3D biconcave red cells as camera-facing impostors with perspective size attenuation, tumble/stretch from Blood, central pallor, crimson specular highlights;
-- ambient gold platelets; 32 additive/HDR gold swarm orbs;
-- breach impostors with ragged bleeding holes, hot rim, animated leak tendrils and a procedural gold/crimson fibrin clot that visibly fills them;
-- HDR RGBA16F scene → bright pass → quarter-res separable Gaussian bloom → filmic highlight curve + grain + danger tint; RGBA8 fallback;
-- camera with pointer parallax, idle drift, optional shake, and `project(x,y,z)` sharing the exact same matrices so the shell's reticle/focus aligns to the pixel.
-
+- **True 3D cells:** 1,600 instanced parametric **biconcave red-cell meshes** (288 tris each, analytic normals, full 3D tumble from Blood's phase, axial stretch), wrapped-subsurface crimson shading, central pallor, Fresnel rim, wet specular, depth-tested occlusion. Ambient platelets are true 3D gold meshes.
+- **Glassy capillary:** inner membrane + thick outer wall with screen-space chromatic refraction of the resolved scene behind the front wall, Fresnel reflections, two-light specular, flowing plasma filaments, hold-driven gold shimmer, depth fog and visible stenosis.
+- **Volumetric breaches:** torn-rim breach geometry anchored to the wall normal, 44 instanced lumpy 3D fibrin spheres per breach that grow rim→centre as `clot` → 1, glowing sealed pulse, plus up to 26 parabolic 3D leak droplets per bleeding breach.
+- **Swarm & ambient life:** 32 solid 3D gold cores inside additive halos with velocity streak ribbons; 140 plasma dust streaks; 10 pale white-cell spheres drifting inside the lumen (visual only); bokeh orbs and light shafts in surrounding tissue.
+- **Cinematic camera + post:** story mode pulls the camera back with DOF/bokeh (`frame.story = 1`), parallax and idle drift; ACES tonemap, quarter+eighth bloom, smooth 5-pass anamorphic gold streak, radial chromatic aberration, danger/win/lose/story grading, vignette and grain. HDR RGBA16F scene with RGBA8 fallback, DPR cap, exact `project()` targeting.
 ### Shell, HUD & controls (`web/swarm.html|css|main.js`)
 
-Title screen over live attract mode, glass HUD (wave pips, score, combo ×N + timer bar, blood volume bar, breach counter), snapping SVG reticle with `HOLD TO SEAL`/`SEALING %` ring, floating seal popups, wave/rupture banners, pause screen, `HEMOSTASIS ACHIEVED` and `EXSANGUINATED` sheets with stats, Play Again / New Drop, mute, link back to the 2D toy, responsive down to 320 px, reduced-motion, focus-visible rings, aria-live announcements, zero network requests.
+Story-led title screen over live attract mode, glass HUD (chapter label, wave pips, score, combo ×N + timer bar, blood volume bar, breach counter, patient BP/HR vitals derived from blood, `TRAUMA 2` radio ticker, AND a small rail legend), story chapter cards with Continue, snapping SVG reticle with `HOLD TO SEAL`/`SEALING %` ring, floating seal popups, rupture banners, pause screen, `HEMOSTASIS ACHIEVED` / `EXSANGUINATED` epilogue sheets with stats, Play Again / New Drop, mute, link back to the 2D toy, responsive down to 320 px, reduced-motion, focus-visible rings, aria-live announcements, zero network requests.
 
-Shell tests cover 204 assertions across boot/attract freeze, Start, real-rAF breach spawn, reticle snapping, hold-to-seal, pause/mute/resume, win/lose overlays, mobile/landscape layout, keyboard/touch, reduced-motion and fatal fallbacks. The Blood core has 13 native tests (`blood test` in `swarm/`); the repo end-to-end test is [`tests/swarm_browser_test.mjs`](tests/swarm_browser_test.mjs).
+Shell probes covered 204 assertions in v1 plus story-card hold/Continue, vitals, radio lines, epilogues, keyboard/touch and overlay layouts in v2. The Blood core has 13 native tests (`blood test` in `swarm/`); the repo end-to-end test is [`tests/swarm_browser_test.mjs`](tests/swarm_browser_test.mjs) (**12/12 pass**).
 
 ---
 
@@ -111,12 +115,13 @@ The **WebGL2 host** in [`web/main.js`](web/main.js) does not simulate anything. 
 swarm.html               ← CORPUSCLE: SWARM — single offline 3D game (open this for the game)
 swarm.wasm               ← Blood 3D-game core build artifact (19.6 KB), inlined as base64
 swarm/                   ← separate Blood package for the 3D game
-  ABI.md                 ← the contract: geometry, buffer layouts, exports, rules, renderer/shell APIs
+  ABI.md                 ← v1 contract: geometry, buffer layouts, exports, rules, renderer/shell APIs
+  V2_BRIEF.md            ← v2 story copy + next-level graphics contract (frame.story, true-3D pipeline)
   swarm.blood            ← 3D streaming cells, platelet swarm, breaches, waves, clot, leaks, combo, win/lose
   swarm_tests.blood      ← 13 native Blood tests (incl. auto-player win, never-hold loss, determinism)
   package.blood
 web/swarm.html|swarm.css|swarm-main.js   ← game shell, HUD, reticle, audio, input, wasm loop
-web/swarm-render.js      ← custom WebGL2 3D renderer (tube, cells, breaches, swarm, HDR bloom, project)
+web/swarm-render.js      ← v2 custom WebGL2 3D renderer (true-3D cells, glass refraction, clot mass, DOF, ACES, project)
 
 corpuscle.html           ← the original 2D toy, single offline HTML (120.5 KiB)
 sim.wasm                 ← 2D Blood core build artifact (30.4 KiB)
@@ -133,7 +138,7 @@ clip/corpuscle-launch.mp4← 25 s 2D launch clip, 1080p60
 clip/make_short.sh       ← builds the punchy 13.9 s 2D Discord cut from the master
 clip/corpuscle-short.mp4 ← 13.9 s Discord cut, 1080p60, 8.1 MB (under Discord's 10 MB cap)
 clip/short/              ← caption sheet (ASS) and original synth score (score.py)
-docs/                    ← 2D + SWARM screenshots
+docs/                    ← 2D screenshots + SWARM start/story/play/hold/win stills
 index.html               ← redirect: GitHub Pages root serves swarm.html (the 3D game)
 ```
 
@@ -205,14 +210,15 @@ Measured with Chrome 159 headless (`--use-angle=vulkan --enable-gpu`, ANGLE Vulk
 
 | Measurement | Result |
 |---|---|
-| Offline HTML, uncompressed | **237,569 bytes** (232.0 KiB) |
+| Offline HTML, uncompressed | **287,476 bytes** (280.8 KiB) |
 | Blood WebAssembly module | **19,606 bytes** (19.1 KiB) — 3D game core |
-| Live render rate at 1080p | **60.00 fps** attract and **60.00 fps** play (rAF, 122 frames / 2.02 s and 92 frames / 1.52 s) |
-| Renderer-only probe (uncapped) | **~156 fps** average at 1080p HDR, MSAA 4x — plenty of headroom for 60 Hz |
+| Live render rate at 1080p | **59.5–60.0 fps** attract / **60.00 fps** play (60 Hz rAF in QA run; integrated uncapped 131–206 fps) |
+| Renderer-only probe v2 (uncapped) | **~111 fps** average at 1080p HDR, MSAA 4x (play 116, hold 118, story 104, win 106; RGBA8 fallback clean) |
 | Blood tick | **0.18–0.20 ms/tick** (Node WASM, 3,274-tick auto-player win; 1,820 ambient cells + 32 swarm + 7 breach/wave logic) |
 | Auto-play, seed `0xC0FFEE` | **win in 54.57 s / 3,274 ticks** — 18 seals, score **21,106**, max combo ×5, blood 80.17 % |
 | Never-hold run | **loses in 48.07 s** — blood 0, wave 1, score 0 |
 | Browser end-to-end | **12/12 checks pass** (`tests/swarm_browser_test.mjs`, ~40 s): offline/zero errors, attract, Start, rAF 60, real pointer seal, focus gating, full 5-wave win overlay, seeds/pause/mute, lose overlay, mobile HUD/start fit, zero network |
+| Story checks (probe) | chapter hold freezes stepping while rendering, Click/Enter/Space/`dismissStory` Continue, chapter 2–5 copy, vitals/radio priority, win/lose epilogues, card text fits at 1920×1080/1366×768/390×844/320×568/844×390 |
 | Native Blood tests | **13/13 pass** (`swarm/swarm_tests.blood`), `blood check` + `lint` clean |
 | Renderer probe | HDR + RGBA8 fallback, resize, subarrays, NaN guard, DPR cap, dispose, project() — pass |
 
@@ -243,8 +249,9 @@ Frame rates are measured on this machine, not universal promises. The clips and 
 - The built-in title card and cursor ring are production hooks used by the clip recorder; normal visitors never see them.
 
 **CORPUSCLE: SWARM (3D game)**
-- Real gameplay state lives in Blood: wave schedule, breach placement/leak, hold-gated clot growth, combo/score, blood volume, win/lose. The JS shell only maps pointer pixels → focused breach using the renderer's projection, routes input, and paints HUD/audio.
-- The 3D tube and cells are a cinematic capillary, not a CFD solve: ambient cells advect along the shared curved-centreline profile; they do not collide with one another. Breaches are camera-facing wall impostors; the 32-platelet swarm is a simulated homing/orbit cloud rather than individually colliding bodies.
+- Real gameplay state lives in Blood: wave schedule, breach placement/leak, hold-gated clot growth, combo/score, blood volume, win/lose. The JS shell maps pointer pixels → focused breach using the renderer's projection, routes input, freezes the step clock at story cards, and paints HUD/audio. Story copy, chapter cards, vitals and radio lines are shell data (not blood simulation).
+- The 3D cells are real meshes now, but the surrounding fiction stays honest: five waves, five chapters, one simplified capillary; no claims of clinical accuracy.
+- The 3D tube is a cinematic capillary, not a CFD solve: ambient cells advect along the shared curved-centreline profile; they do not collide with one another. Breaches sit on the camera-facing wall; the 32-platelet swarm is a simulated homing/orbit cloud rather than individually colliding bodies. Red cells/platelets are true 3D meshes, the glass front uses screen-space refraction, and clots/leaks are 3D instanced masses/droplets.
 - Camera-facing breach placement is deliberate so every threat is visible and targetable at 1080p and on phones.
 - The game is offline and single-player; the only thing persisted locally is the mute preference. No backend, analytics, accounts, leaderboards or paid assets.
 - The three.js-free WebGL2 renderer has a software fallback path but full visual/HDR quality needs WebGL2 with float render targets (or `EXT_color_buffer_half_float` / `RGBA8` fallback).
@@ -256,4 +263,4 @@ MIT — see [LICENSE](LICENSE).
 
 With thanks to the [Blood](https://github.com/anomalyco/blood) language and [blood-lang.org](https://blood-lang.org); the split of a Blood WASM simulation core beside a thin WebGL host follows the path shown by [mandelblood](https://github.com/fbehrens/mandelblood).
 
-**CORPUSCLE: SWARM** was built by a swarm: `blood-core` (simulation + 13 Blood tests + wasm), `renderer` (custom WebGL2 3D, HDR bloom, tube/impostors), `game-shell` (HUD, reticle, input, audio, lifecycle), `swarm-qa` (headless end-to-end + visual proof), under a written ABI contract (`swarm/ABI.md`).
+**CORPUSCLE: SWARM** v1 was built by a swarm: `blood-core` (simulation + 13 Blood tests + wasm), `renderer` (custom WebGL2 3D, HDR bloom, tube/impostors), `game-shell` (HUD, reticle, input, audio, lifecycle), `swarm-qa` (headless end-to-end + visual proof), under `swarm/ABI.md`. v2 — *THE LAST CLOT* story and next-level graphics — was built by `story-shell` (narrative cards, vitals, radio, epilogues, story holds) and `renderer-v2` (true-3D cells, glassy capillary refraction, 3D fibrin/leak masses, DOF, ACES, anamorphic bloom) under `swarm/V2_BRIEF.md`.

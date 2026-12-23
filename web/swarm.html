@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>CORPUSCLE: SWARM — a 3D blood game written in Blood</title>
-<meta name="description" content="CORPUSCLE: SWARM — command 32 gold platelets inside a curved capillary. Aim at bleeding breaches, hold to stream your swarm in and build clots, and seal five waves before the blood runs out. A 3D blood game written in Blood, offline in one HTML file.">
+<title>CORPUSCLE: SWARM — THE LAST CLOT · a 3D blood game written in Blood</title>
+<meta name="description" content="CORPUSCLE: SWARM — THE LAST CLOT. 03:07 AM, Trauma Bay 2: you are 32 gold platelets inside Maya's leg. Aim at bleeding breaches, hold to stream your swarm in and build clots, and seal five chapters before the clock bleeds out. A 3D blood game written in Blood, offline in one HTML file.">
 <meta name="theme-color" content="#100515">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23170a1d'/%3E%3Cpath d='M32 9C32 9 14 30 14 42a18 18 0 0 0 36 0C50 30 32 9 32 9Z' fill='%23d9324a'/%3E%3Ccircle cx='41' cy='19' r='5' fill='%23ffd075'/%3E%3Ccircle cx='23' cy='16' r='3' fill='%23ffd075'/%3E%3Ccircle cx='48' cy='33' r='2.6' fill='%23ffd075'/%3E%3C/svg%3E">
 <style>__SWARM_CSS__</style>
@@ -37,21 +37,29 @@
 <!-- ── HUD ─────────────────────────────────────────────────────────────────── -->
 <div id="hud" hidden>
   <header class="hud-top">
-    <section class="hud-block hud-wave" aria-label="Wave">
-      <span class="hud-k">WAVE</span>
+    <section class="hud-block hud-wave" aria-label="Chapter">
+      <span class="hud-k">CHAPTER</span>
       <span class="hud-sub" id="wave-sub">SCANNING THE WALL</span>
       <span class="hud-wave-num"><b id="hud-wave">1</b><i>/5</i></span>
       <span class="pips" id="wave-pips" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="hud-chapter" id="hud-chapter">THE FIRST TEAR</span>
     </section>
 
-    <section class="hud-block hud-score" aria-label="Score">
-      <span class="hud-k">SCORE</span>
-      <output id="hud-score" class="score-val">0</output>
-      <span id="combo" class="combo" data-on="0">
-        <span class="combo-x">×</span><b id="hud-combo">1</b><span class="combo-k">COMBO</span>
-        <i class="combo-timer" aria-hidden="true"><b id="combo-timer-fill"></b></i>
-      </span>
-    </section>
+    <div class="hud-center">
+      <section class="hud-block hud-score" aria-label="Score">
+        <span class="hud-k">SCORE</span>
+        <output id="hud-score" class="score-val">0</output>
+        <span id="combo" class="combo" data-on="0">
+          <span class="combo-x">×</span><b id="hud-combo">1</b><span class="combo-k">COMBO</span>
+          <i class="combo-timer" aria-hidden="true"><b id="combo-timer-fill"></b></i>
+        </span>
+      </section>
+      <div id="radio-ticker" class="radio-ticker" aria-label="Trauma 2 radio">
+        <span class="radio-tag">TRAUMA 2</span>
+        <span class="radio-dash" aria-hidden="true"> — </span>
+        <span id="radio-line" class="radio-text">BP 78/44, pulse 124. O-neg's running. Where's that clot?</span>
+      </div>
+    </div>
   </header>
 
   <section class="hud-vitals" aria-label="Vitals">
@@ -65,6 +73,10 @@
         <span class="blood-ticks" aria-hidden="true"><b></b><b></b><b></b></span>
       </div>
       <p id="blood-note" class="blood-note">VESSEL PRESSURE NOMINAL</p>
+      <p id="patient-vitals" class="vitals-line" data-level="ok">
+        <span class="vitals-name">MAYA · 29</span>
+        <span class="vitals-read">BP <b id="vital-bp">104/62</b> · HR <b id="vital-hr">72</b></span>
+      </p>
     </div>
 
     <div id="breach-card" class="hud-block breach-card" data-active="0" aria-label="Active breaches">
@@ -80,7 +92,28 @@
     <span><kbd>P</kbd> pause</span>
     <span><kbd>M</kbd> mute</span>
   </p>
+
 </div>
+
+<!-- ── Chapter card (story beat between waves) ─────────────────────────────── -->
+<section id="chapter-card" class="chapter-card" hidden role="dialog" aria-modal="true" aria-labelledby="chapter-title" aria-describedby="chapter-line">
+  <div class="chapter-scrim" aria-hidden="true"></div>
+  <div class="chapter-inner">
+    <p class="chapter-kicker"><span id="chapter-no">CHAPTER 2 / 5</span><i aria-hidden="true"></i><time id="chapter-time">03:09</time></p>
+    <h2 class="chapter-title" id="chapter-title">PRESSURE DROP</h2>
+    <p class="chapter-line" id="chapter-line">The first clot held. Another tear opens upstream.</p>
+    <p class="chapter-radio" id="chapter-radio">
+      <span class="radio-tag">TRAUMA 2</span>
+      <span class="radio-dash" aria-hidden="true"> — </span>
+      <span id="chapter-radio-text" class="chapter-radio-text">BP 76/42, pulse 128. O-neg is in. Keep her full.</span>
+    </p>
+    <button id="btn-story-continue" class="btn primary story-continue" type="button">
+      <span class="btn-k">CONTINUE</span>
+      <span class="btn-sub">ENTER / SPACE</span>
+    </button>
+    <p class="chapter-hint">Enter / Space to continue · P to pause</p>
+  </div>
+</section>
 
 <!-- ── Reticle ─────────────────────────────────────────────────────────────── -->
 <div id="reticle" data-state="idle" hidden aria-hidden="true">
@@ -129,37 +162,43 @@
       </svg>
     </div>
 
-    <p class="kicker"><i aria-hidden="true"></i>A 3D BLOOD GAME<i aria-hidden="true"></i></p>
+    <p class="kicker"><i aria-hidden="true"></i>TRAUMA BAY 2 · 03:07 AM<i aria-hidden="true"></i></p>
 
     <h1 class="title-lockup" id="game-title">
       <span class="t-corpuscle">CORPUSCLE</span>
       <span class="t-swarm"><i aria-hidden="true"></i><b>SWARM</b><i aria-hidden="true"></i></span>
+      <span class="t-lastclot">THE LAST CLOT</span>
     </h1>
 
-    <p class="t-lead">A 3D blood game written in <em>Blood</em>.</p>
+    <p class="t-lead">A 3D blood game written in <em>Blood</em> — with a story.</p>
+
+    <div class="story-hook">
+      <p class="hook-line"><b>03:07.</b> Maya, 29. Hit-and-run on a night ride. One capillary is tearing.</p>
+      <p class="hook-sub">You are not the surgeon. You are 32 platelets inside her leg — and the clock is bleeding out.</p>
+    </div>
 
     <div class="how">
       <div class="how-step">
         <span class="how-n">01</span>
         <h2>AIM</h2>
-        <p>Move the reticle. Breaches tear open on the camera-facing wall and leak blood into the lumen.</p>
+        <p>Move the reticle over a breach on the near wall.</p>
       </div>
       <div class="how-step">
         <span class="how-n">02</span>
         <h2>HOLD</h2>
-        <p>Get near a breach, then hold click, touch or <kbd>Space</kbd>. Your 32 gold platelets stream in and build a clot.</p>
+        <p>Get close, hold click, touch or <kbd>Space</kbd>. Your 32 platelets stream in and clot.</p>
       </div>
       <div class="how-step">
         <span class="how-n">03</span>
         <h2>SEAL</h2>
-        <p>Fill the clot to 100%. Seal every breach across five waves before blood hits zero. Fast seals stack a combo.</p>
+        <p>Fill the clot to 100% across five chapters before blood hits zero.</p>
       </div>
     </div>
 
     <div class="start-actions">
       <button id="btn-start" class="btn primary" type="button">
-        <span class="btn-k">START</span>
-        <span class="btn-sub">hold to seal · 5 waves</span>
+        <span class="btn-k">START · CHAPTER 1</span>
+        <span class="btn-sub">5 chapters · 18 breaches · hold to seal</span>
       </button>
       <button id="btn-new-drop" class="btn ghost" type="button" title="Deal a new random seed">
         <span class="btn-k">NEW DROP</span>
@@ -202,9 +241,10 @@
 <!-- ── Win screen ─────────────────────────────────────────────────────────── -->
 <section id="win-screen" class="overlay end win" hidden role="dialog" aria-modal="true" aria-labelledby="win-title">
   <div class="panel">
-    <p class="kicker gold">FIVE WAVES · EIGHTEEN BREACHES SEALED</p>
+    <p class="kicker gold">TRAUMA BAY 2 · 03:19</p>
     <h2 id="win-title" class="ov-title win-title">HEMOSTASIS <em>ACHIEVED</em></h2>
-    <p class="ov-lead">Every tear is closed, the clot holds, and the blood is moving again.</p>
+    <p class="ov-lead">The bleeding stops. Maya's pressure climbs. In the OR they buy three hours — and she gets them. Thirty-two platelets were enough.</p>
+    <p class="ov-radio"><span class="radio-tag">TRAUMA 2</span><span class="radio-dash" aria-hidden="true"> — </span><span>BP 96/62. Get her upstairs. Now.</span></p>
     <dl class="stats">
       <div><dt>SCORE</dt><dd id="win-score">0</dd></div>
       <div><dt>BLOOD REMAINING</dt><dd id="win-blood">0%</dd></div>
@@ -219,6 +259,7 @@
         <span class="btn-k">NEW DROP</span><span class="btn-sub">random seed</span>
       </button>
     </div>
+    <p class="ov-story-fine">Simplified story · not medical advice</p>
     <p class="ov-foot"><a class="link" href="corpuscle.html">← 2D toy</a> · seed <span class="seed-slot">—</span></p>
   </div>
 </section>
@@ -226,9 +267,10 @@
 <!-- ── Lose screen ────────────────────────────────────────────────────────── -->
 <section id="lose-screen" class="overlay end lose" hidden role="dialog" aria-modal="true" aria-labelledby="lose-title">
   <div class="panel">
-    <p class="kicker crimson">BLOOD VOLUME · 0%</p>
+    <p class="kicker crimson">TRAUMA BAY 2 · 03:15</p>
     <h2 id="lose-title" class="ov-title lose-title">EXSANGUINATED</h2>
-    <p class="ov-lead">Too many tears, too slow to seal. The pressure dropped and the flow stopped.</p>
+    <p class="ov-lead">The pressure falls below what the team can hold. In Bay 2, the monitor flatlines before the OR is ready. You held as long as you could.</p>
+    <p class="ov-radio"><span class="radio-tag crimson">TRAUMA 2</span><span class="radio-dash" aria-hidden="true"> — </span><span>We lost her.</span></p>
     <dl class="stats">
       <div><dt>SCORE</dt><dd id="lose-score">0</dd></div>
       <div><dt>WAVE REACHED</dt><dd id="lose-wave">1 / 5</dd></div>
@@ -243,6 +285,7 @@
         <span class="btn-k">NEW DROP</span><span class="btn-sub">random seed</span>
       </button>
     </div>
+    <p class="ov-story-fine">Simplified story · not medical advice</p>
     <p class="ov-foot"><a class="link" href="corpuscle.html">← 2D toy</a> · seed <span class="seed-slot">—</span></p>
   </div>
 </section>
