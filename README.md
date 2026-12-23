@@ -2,7 +2,14 @@
 
 **A living drop of blood in your browser. Poke a capillary wall, platelets pile up, a clot forms, flow chokes. Written in Blood.**
 
+**Poke it live:** [decrux9812.github.io/corpuscle](https://decrux9812.github.io/corpuscle/)  
+**Repo:** [github.com/DECRUX9812/corpuscle](https://github.com/DECRUX9812/corpuscle)
+
 Open **[`corpuscle.html`](corpuscle.html)**. It is one self-contained, offline HTML file — no server, no CDN, no accounts.
+
+[![Corpuscle live](docs/screenshot-live.jpg)](https://decrux9812.github.io/corpuscle/)
+
+**Videos:** [25 s launch clip](clip/corpuscle-launch.mp4) · [13.9 s punchy Discord cut — 8.1 MB, captions + score](clip/corpuscle-short.mp4)
 
 > Corpuscle is a simplified, scientifically inspired toy. It is **not** a medical device and **not** medical advice.
 
@@ -53,7 +60,11 @@ web/index.html|style.css|main.js   ← source of the host and HUD
 tests/browser_test.mjs   ← headless Chrome end-to-end + perf checks
 clip/record.mjs          ← launch-clip recorder (real page, 60 fps deterministic frame stepping)
 clip/corpuscle-launch.mp4← 25 s launch clip, 1920 × 1080, 60 fps H.264
+clip/make_short.sh       ← builds the punchy 13.9 s Discord cut from the master
+clip/short/              ← caption sheet (ASS) and original synth score (score.py)
+clip/corpuscle-short.mp4 ← 13.9 s Discord cut, 1080p60, 8.1 MB (under Discord's 10 MB limit)
 docs/                    ← screenshots
+index.html               ← redirect so GitHub Pages serves corpuscle.html at the repo root
 ```
 
 ## Build
@@ -96,6 +107,14 @@ node clip/record.mjs --out clip/corpuscle-launch.mp4
 
 It drives the real page for 1,140 frame-stepped, exactly-one-tick-per-frame compositor screenshots (4.8 s click, virtual clock so HUD/milestone/ripple land deterministically), drops the page's cursor-ring overlay at 18.55 s, overlays the closing title card at 19.0 s, repeats that static real frame to fill the last 360 slots, and encodes with ffmpeg. Every non-title frame is a distinct real frame.
 
+To rebuild the 13.9 s Discord cut (needs ffmpeg with libass and numpy; ~30 s):
+
+```sh
+sh clip/make_short.sh        # clip/corpuscle-short.mp4
+```
+
+It takes the best 10.4 s from the master (flow → poke → platelet plug → flow chokes → `HEMOSTASIS COMPLETE`), hard-cuts to 3.5 s of the real title card, adds crisp captions in `clip/short/captions.ass`, and lays an original numpy-synthesised score (`clip/short/score.py`: heartbeat, poke click, riser, seal chime, title sub-drop). Two-pass H.264 at 4.6 Mbps + AAC 128k keeps it at **8,078,709 bytes** (7.7 MiB).
+
 ## Measured on this machine
 
 Measured with Chrome 159 headless (`--use-angle=vulkan --enable-gpu`, ANGLE Vulkan 1.4, **AMD Radeon Pro W6400 / RADV**), 1920 × 1080, DPR 1:
@@ -109,6 +128,7 @@ Measured with Chrome 159 headless (`--use-angle=vulkan --enable-gpu`, ANGLE Vulk
 | Default click → `SEALED` | ≈ 5.7 s of simulated time; test allows 3–13 s |
 | Drag wound (target ≈5× a single click) | seals within 40 s of simulated time |
 | Launch clip | 25.000 s, 1,500 frames, 1920 × 1080, 60 fps H.264 High, yuv420p / BT.709, **44.9 MB** (44,930,971 bytes) |
+| Punchy Discord cut | 13.900 s, 834 frames, 1920 × 1080, 60 fps, AAC stereo 128k, captions + original score, **8.08 MB** (8,078,709 bytes; 7.7 MiB — fits Discord's default 10 MB upload cap) |
 
 Frame rate is hardware- and driver-dependent; this is one measured machine, not a universal promise. The clip's title card and `SEALED` hold are visible evidence of that machine's run, not a mockup.
 
