@@ -102,13 +102,13 @@ Measured with Chrome 159 headless (`--use-angle=vulkan --enable-gpu`, ANGLE Vulk
 
 | Measurement | Result |
 |---|---|
-| Single offline HTML, uncompressed | **121,457 bytes** (118.6 KiB) |
+| Single offline HTML, uncompressed | **121,976 bytes** (119.1 KiB) |
 | Blood WebAssembly module | **31,103 bytes** (30.4 KiB) |
 | Live render rate at 1080p | **60.00 fps** (rAF, 152 frames over 2.52 s) — 60 Hz display rate, one tick/frame headroom |
-| Blood tick, worst pool + grid | **0.386 ms/tick** average over 360 ticks in-browser (budget < 8 ms) |
+| Blood tick, worst pool + grid | **0.381 ms/tick** average over 360 ticks in-browser (budget < 8 ms) |
 | Default click → `SEALED` | ≈ 5.7 s of simulated time; test allows 3–13 s |
 | Drag wound (target ≈5× a single click) | seals within 40 s of simulated time |
-| Launch clip | 25.000 s, 1,500 frames, 1920 × 1080, 60 fps H.264 High, yuv420p / BT.709, **44.9 MB** |
+| Launch clip | 25.000 s, 1,500 frames, 1920 × 1080, 60 fps H.264 High, yuv420p / BT.709, **44.9 MB** (44,930,971 bytes) |
 
 Frame rate is hardware- and driver-dependent; this is one measured machine, not a universal promise. The clip's title card and `SEALED` hold are visible evidence of that machine's run, not a mockup.
 

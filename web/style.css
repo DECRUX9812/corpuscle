@@ -96,6 +96,7 @@ button { color: inherit; }
 .pip.plt { background: #ffd075; color: #ffd075; }
 .pip.wbc { background: #d8c8ff; color: #d8c8ff; }
 .counts .micro { margin-left: 8px; padding-left: 16px; border-left: 1px solid rgba(255, 230, 236, .16); font-size: 8px; letter-spacing: .17em; opacity: .42; }
+.fineprint { margin: 9px 0 0 42px; font-size: 7.5px; line-height: 1.5; font-weight: 500; letter-spacing: .16em; color: rgba(240, 210, 222, .44); }
 
 /* ── Top right ────────────────────────────────────────────────────────────── */
 #top-right {
@@ -359,6 +360,7 @@ kbd { font-family: var(--mono); font-size: 10px; padding: 2px 5px; border-radius
   #top-left { top: 14px; left: 14px; }
   #top-right { top: 14px; right: 14px; }
   .counts { margin-left: 2px; margin-top: 13px; gap: 11px; font-size: 9px; }
+  .fineprint { margin-left: 2px; font-size: 6.8px; letter-spacing: .11em; }
   .counts .micro { display: none; }
   .tag { font-size: 7.5px; }
   .vitals { width: 132px; gap: 5px; }
@@ -439,6 +441,7 @@ kbd { font-family: var(--mono); font-size: 10px; padding: 2px 5px; border-radius
 .tc-rule i:last-child { transform: scaleX(-1); }
 .tc-rule b { width: 4px; height: 4px; border-radius: 50%; background: #ffc371; box-shadow: 0 0 16px rgba(255, 190, 110, .7); }
 .tc-foot { margin: 0; font-family: var(--mono); font-size: clamp(8px, .72vw, 10px); font-weight: 500; letter-spacing: .28em; color: rgba(244, 218, 226, .56); }
+.tc-fine { margin-top: 10px; font-size: clamp(7px, .62vw, 9px); letter-spacing: .2em; color: rgba(244, 218, 226, .42); }
 
 /* ── Cursor overlay for the headless launch-clip recorder (off in normal use) ── */
 #clipcursor {
